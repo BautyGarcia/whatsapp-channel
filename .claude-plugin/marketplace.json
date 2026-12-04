@@ -1,0 +1,14 @@
+{
+  "name": "whatsapp-channel-dev",
+  "description": "Local marketplace for the personal WhatsApp channel plugin.",
+  "owner": {
+    "name": "whatsapp-channel contributors"
+  },
+  "plugins": [
+    {
+      "name": "whatsapp-channel",
+      "source": ".",
+      "description": "Push linked personal WhatsApp chats into a Claude Code session and reply from the project."
+    }
+  ]
+}

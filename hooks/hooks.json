@@ -1,0 +1,18 @@
+{
+  "description": "Tell Claude how many WhatsApp messages are buffered for this project when a session starts. Message bodies arrive separately as channel events.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/dist/session-hook.js"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

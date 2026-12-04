@@ -1,0 +1,18 @@
+{
+  "links": [
+    {
+      "chat": "5491112345678@s.whatsapp.net",
+      "label": "Cliente X",
+      "mode": "all",
+      "allow": ["5491112345678"]
+    },
+    {
+      "chat": "120363000000000000@g.us",
+      "label": "Cliente X grupo",
+      "mode": "mentions",
+      "allow": []
+    }
+  ],
+  "reply": "ask",
+  "sendDelayMs": { "min": 600, "max": 1800 }
+}

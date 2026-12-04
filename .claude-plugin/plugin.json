@@ -1,0 +1,23 @@
+{
+  "name": "whatsapp-channel",
+  "displayName": "WhatsApp Channel",
+  "version": "0.1.0",
+  "description": "Push linked personal WhatsApp chats into a Claude Code session and reply from the project.",
+  "author": {
+    "name": "whatsapp-channel contributors"
+  },
+  "license": "MIT",
+  "keywords": ["whatsapp", "channel", "mcp"],
+  "mcpServers": {
+    "whatsapp": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/mcp-main.js"]
+    }
+  },
+  "channels": [
+    {
+      "server": "whatsapp",
+      "displayName": "WhatsApp"
+    }
+  ]
+}
