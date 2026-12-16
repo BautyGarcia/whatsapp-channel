@@ -1,0 +1,24 @@
+# whatsapp-channel daemon on a server. Copy this file into a folder of its own, e.g. ~/whatsapp-channel-server/,
+# together with the repository checkout (see docs/VPS.md). State is kept in ./state next to this file.
+services:
+  daemon:
+    build:
+      context: ./whatsapp-channel
+      dockerfile: deploy/Dockerfile
+    image: whatsapp-channel:local
+    container_name: whatsapp-channel
+    restart: unless-stopped
+    init: true
+    # Runs as the image user "node" (uid 1000). Make ./state writable by it: mkdir -p state && sudo chown 1000:1000 state
+    environment:
+      WHATSAPP_CHANNEL_HOME: /data
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./state:/data
+    stop_grace_period: 20s
+    # No "ports:": nothing is exposed. Your laptop connects to ./state/daemon.sock through SSH.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

@@ -39,6 +39,8 @@ export type StoredMessage = {
   quoteId: string | null
   rawKeyJson: string | null
   ingest: 'live' | 'history' | 'mock'
+  /** The link (chat) of the receiving project that matched, set on pushes and backlog. */
+  linkChat?: string
 }
 
 export type ChatRecord = {

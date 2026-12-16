@@ -9,18 +9,27 @@ import { connectOrStart, DaemonClient, spawnDaemon } from './client.js'
 import { presentChats } from './chat-directory.js'
 import { loadDesktopNames } from './desktop-names.js'
 import { LidIndex, readSelfProfile } from './lid-map.js'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { loadConfig, removeLink, saveConfig, upsertLink, type ChatLink, type LinkMode, type ReplyMode } from './config.js'
 import { formatGroupedChats, numberedChats, selectChat, chatTitle } from './selector.js'
 import { runDemo } from './demo.js'
-import { authDir, ensureHome, homeDir, mediaDir, pidPath, readProjectRegistry, rememberProject } from './paths.js'
+import { authDir, clientSocketPath, ensureHome, homeDir, mediaDir, pidPath, readChannelFileConfig, readProjectRegistry, rememberProject, remoteConfig, writeChannelFileConfig } from './paths.js'
+import { exportProjectConfigs, launchAgentPath, launchAgentPlist, launchDomain, launchctl, systemdUserUnit, systemdUserUnitPath, systemctlUser, TUNNEL_LABEL, TUNNEL_UNIT, tunnelAgentState, tunnelArgs, tunnelUnitState } from './remote.js'
+import type { ProjectConfig } from './config.js'
+import type { LogEntry } from './logs-view.js'
+import { runDoctor } from './doctor.js'
+import { createLogger, logsDir, type LogLevel } from './log.js'
+import { filesSince, formatEntry, listLogFiles, matches, parseLine, parseSince, readEntries, type LogFilter } from './logs-view.js'
 import type { ChatRecord } from './types.js'
 
 const args = process.argv.slice(2)
 const command = args[0] ?? 'help'
 
+const pendingSyncs: Promise<void>[] = []
+
 try {
   await main(command, args.slice(1))
+  await Promise.all(pendingSyncs)
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error))
   process.exitCode = 1
@@ -28,6 +37,9 @@ try {
 
 async function main(cmd: string, rest: string[]): Promise<void> {
   const home = homeDir()
+  if (!['logs', 'help', '--help', '-h', 'plugin-path'].includes(cmd)) {
+    createLogger({ home, component: 'cli', file: 'cli' }).info('cli_command', { cmd, args: rest.filter((item) => !item.startsWith('--policy')).slice(0, 8), cwd: process.cwd(), ppid: process.ppid })
+  }
   switch (cmd) {
     case 'login':
       await login(home, rest)
@@ -53,6 +65,15 @@ async function main(cmd: string, rest: string[]): Promise<void> {
     case 'flush':
       await flush(home, rest)
       return
+    case 'logs':
+      await logsCommand(home, rest)
+      return
+    case 'remote':
+      await remoteCommand(home, rest)
+      return
+    case 'doctor':
+      process.exitCode = await runDoctor(home, flag(rest, '--project') ?? process.cwd())
+      return
     case 'mock-ingest':
       await mockIngest(home, rest)
       return
@@ -74,6 +95,7 @@ async function main(cmd: string, rest: string[]): Promise<void> {
 
 async function login(home: string, rest: string[]): Promise<void> {
   ensureHome(home)
+  refuseInRemoteMode(home, 'login')
   if (daemonAlive(home)) {
     throw new Error('The daemon is already running and holds the WhatsApp socket. Stop it with `whatsapp-channel daemon stop`, then login.')
   }
@@ -112,7 +134,14 @@ async function status(home: string, rest: string[]): Promise<void> {
   const auth = readAuth(home)
   console.log(`home: ${home}`)
   console.log(`auth: ${auth ? (auth.registered ? `registered ${auth.id ?? ''}`.trim() : 'creds present, not registered') : 'not logged in'}`)
-  console.log(`daemon: ${daemonAlive(home) ? `running pid ${readPid(home)}` : 'stopped'}`)
+  const remote = remoteConfig(home)
+  if (remote) {
+    console.log(`mode: remote via ${remote.socket}${remote.host ? ` -> ${remote.host}:${remote.remoteSocket ?? '?'}` : ''} (${remote.source})`)
+    console.log(`local daemon: ${daemonAlive(home) ? `RUNNING pid ${readPid(home)} (should not be, in remote mode)` : 'not running (expected)'}`)
+  } else {
+    console.log(`daemon: ${daemonAlive(home) ? `running pid ${readPid(home)}` : 'stopped'}`)
+  }
+  console.log(`logs: ${logsDir(home)}  (whatsapp-channel logs --help)`)
   try {
     const client = await DaemonClient.connect(home, 400)
     const report = await client.request<{
@@ -121,6 +150,10 @@ async function status(home: string, rest: string[]): Promise<void> {
       subscribers: number
       projects: { cwd: string; links: number; pending: number; reply: string }[]
     }>('status')
+    if (remote) {
+      const ping = await client.request<{ now?: number }>('ping').catch(() => null)
+      if (ping?.now) console.log(`remote daemon clock skew: ${Math.round((ping.now - Date.now()) / 1000)}s`)
+    }
     console.log(`transport: ${report.transport}`)
     console.log(`connection: ${report.connection.state}${report.connection.detail ? ` (${report.connection.detail})` : ''}`)
     if (report.connection.selfIds?.length) console.log(`self: ${report.connection.selfIds.join(', ')}`)
@@ -130,7 +163,7 @@ async function status(home: string, rest: string[]): Promise<void> {
     }
     client.close()
   } catch {
-    console.log('connection: daemon is not accepting clients')
+    console.log(remote ? `connection: remote daemon unreachable at ${remote.socket} (check: whatsapp-channel remote status)` : 'connection: daemon is not accepting clients')
   }
   const file = path.join(cwd, '.whatsapp-links.json')
   if (fs.existsSync(file)) {
@@ -146,6 +179,7 @@ async function status(home: string, rest: string[]): Promise<void> {
 
 async function daemonCommand(home: string, rest: string[]): Promise<void> {
   const sub = rest[0]
+  refuseInRemoteMode(home, sub === 'stop' ? 'daemon stop' : 'daemon')
   if (sub === 'stop') {
     await stopDaemon(home)
     return
@@ -184,6 +218,129 @@ async function daemonCommand(home: string, rest: string[]): Promise<void> {
   throw new Error(`Daemon did not come up. See ${path.join(home, 'daemon.log')}`)
 }
 
+async function logsCommand(home: string, rest: string[]): Promise<void> {
+  if (rest.includes('--help') || rest.includes('-h')) {
+    console.log(logsHelp())
+    return
+  }
+  if (rest.includes('--list')) {
+    const files = listLogFiles(home)
+    if (files.length === 0) console.log(`No log files in ${logsDir(home)} yet.`)
+    for (const file of files) console.log(`${String(Math.round(fs.statSync(file).size / 1024)).padStart(7)} KB  ${file}`)
+    return
+  }
+  const follow = rest.includes('--follow') || rest.includes('-f')
+  const raw = rest.includes('--raw')
+  const split = (value: string | undefined) => (value ? value.split(',').map((item) => item.trim()).filter(Boolean) : undefined)
+  const level = flag(rest, '--level')
+  if (level && !['debug', 'info', 'warn', 'error'].includes(level)) throw new Error('--level must be debug, info, warn or error.')
+  const sinceText = flag(rest, '--since') ?? (follow ? '5m' : '1h')
+  const filter: LogFilter = {
+    sinceMs: parseSince(sinceText),
+    components: split(flag(rest, '--component')),
+    events: split(flag(rest, '--event')),
+    minLevel: level as LogLevel | undefined,
+    grep: flag(rest, '--grep'),
+    project: flag(rest, '--project'),
+  }
+  const lines = Number(flag(rest, '--lines') ?? (follow ? 60 : 400))
+  const color = Boolean(process.stdout.isTTY) && !raw
+  const show = (entry: Parameters<typeof formatEntry>[0], original?: string) =>
+    console.log(raw ? (original ?? JSON.stringify(entry)) : formatEntry(entry, { color }))
+  const remote = remoteConfig(home)
+  const remoteSeen = new Set<string>()
+  const keyOf = (entry: LogEntry) => `${entry.ts}|${entry.pid}|${entry.event}|${entry.component}`
+  const fetchRemote = async (sinceMs: number | undefined): Promise<LogEntry[]> => {
+    if (!remote) return []
+    try {
+      const client = await DaemonClient.connect(home, 1_500)
+      const result = await client.request<{ entries: LogEntry[] }>('logs_tail', { ...filter, sinceMs, lines: 5_000 })
+      client.close()
+      return result.entries.filter((entry) => {
+        const key = keyOf(entry)
+        if (remoteSeen.has(key)) return false
+        remoteSeen.add(key)
+        return true
+      })
+    } catch (error) {
+      console.error(`(remote daemon logs unavailable: ${error instanceof Error ? error.message : String(error)})`)
+      return []
+    }
+  }
+  const local = readEntries(home, filter)
+  const remoteEntries = await fetchRemote(filter.sinceMs)
+  if (remote) console.error(`(remote mode: ${remoteEntries.length} daemon line(s) from ${remote.host ?? remote.socket} merged with local MCP/CLI logs)`)
+  const initial = [...local, ...remoteEntries].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+  const shown = Number.isFinite(lines) && lines > 0 ? initial.slice(-lines) : initial
+  for (const entry of shown) show(entry)
+  if (!follow) {
+    if (initial.length > shown.length) console.error(`(showing the last ${shown.length} of ${initial.length} matching lines; use --lines N or --since to change)`)
+    if (shown.length === 0) console.error(`No log lines match (${sinceText}). Files: whatsapp-channel logs --list`)
+    return
+  }
+  const offsets = new Map<string, number>()
+  const partial = new Map<string, string>()
+  for (const file of filesSince(listLogFiles(home), filter.sinceMs)) offsets.set(file, fs.statSync(file).size)
+  console.error(`-- following ${logsDir(home)} (Ctrl+C to stop) --`)
+  let lastRemoteMs = Date.now()
+  let tick = 0
+  for (;;) {
+    await sleep(1000)
+    tick += 1
+    if (remote && tick % 2 === 0) {
+      const since = lastRemoteMs - 5_000
+      lastRemoteMs = Date.now()
+      for (const entry of await fetchRemote(since)) show(entry)
+    }
+    for (const file of filesSince(listLogFiles(home), Date.now() - 24 * 60 * 60 * 1000)) {
+      let size = 0
+      try {
+        size = fs.statSync(file).size
+      } catch {
+        continue
+      }
+      const from = offsets.get(file) ?? 0
+      if (size <= from) continue
+      const fd = fs.openSync(file, 'r')
+      let chunk = ''
+      try {
+        const buffer = Buffer.alloc(size - from)
+        fs.readSync(fd, buffer, 0, buffer.length, from)
+        chunk = buffer.toString('utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
+      offsets.set(file, size)
+      const text = (partial.get(file) ?? '') + chunk
+      const pieces = text.split('\n')
+      partial.set(file, pieces.pop() ?? '')
+      for (const piece of pieces) {
+        const entry = parseLine(piece)
+        if (entry && matches(entry, { ...filter, sinceMs: undefined }, path.basename(file))) show(entry, piece)
+      }
+    }
+  }
+}
+
+function logsHelp(): string {
+  return `whatsapp-channel logs [options]
+
+Reads the diagnostic logs in ${'~/.claude-whatsapp/logs/'} (JSON lines, one file per day and process).
+
+  --follow, -f        keep printing new lines (starts from --since, default 5m)
+  --since <dur>       30m, 2h, 1d ... (default 1h)
+  --component <list>  daemon,transport,mcp,hook,cli  (comma separated)
+  --event <list>      only these events, e.g. history_not_pushed,possible_sleep
+  --level <lvl>       debug|info|warn|error, minimum level (try --level warn)
+  --project <name>    only MCP/hook lines of that project folder
+  --grep <text>       only lines containing this text (message id, chat jid ...)
+  --lines <n>         show the last n lines (default 400, 60 with --follow)
+  --raw               print the raw JSON lines
+  --list              list the log files and their sizes
+
+Verbosity of the writers: WHATSAPP_CHANNEL_DEBUG=1 (default, everything), info, or 0 (warnings and errors only).`
+}
+
 async function stopDaemon(home: string): Promise<void> {
   try {
     const client = await DaemonClient.connect(home, 500)
@@ -213,7 +370,7 @@ async function link(home: string, rest: string[]): Promise<void> {
     const mode = parseMode(flag(rest, '--mode'))
     const allow = parseAllow(rest)
     const next = upsertLink(loadConfig(cwd), { chat, label, mode, allow })
-    const file = saveConfig(cwd, next)
+    const file = saveLinks(cwd, next)
     console.log(`Linked ${label} (${chat}) in ${file}`)
     return
   }
@@ -254,7 +411,7 @@ async function link(home: string, rest: string[]): Promise<void> {
     const allowRaw = (await rl.question('Permitir remitentes, separados por coma (vacío = todos en este chat): ')).trim()
     const allow = allowRaw ? allowRaw.split(',').map((item) => item.trim()).filter(Boolean) : []
     const next = upsertLink(loadConfig(cwd), { chat: chosen.jid, label, mode, allow })
-    const file = saveConfig(cwd, next)
+    const file = saveLinks(cwd, next)
     console.log(`Listo. ${label} quedó vinculado en ${file}`)
     console.log('Para decir cómo y cuándo responder en este chat: whatsapp-channel reply')
   } finally {
@@ -266,7 +423,7 @@ async function unlink(rest: string[]): Promise<void> {
   const cwd = flag(rest, '--project') ?? process.cwd()
   const chat = rest.find((arg) => !arg.startsWith('--')) ?? flag(rest, '--chat')
   if (!chat) throw new Error('Usage: whatsapp-channel unlink <jid>')
-  const file = saveConfig(cwd, removeLink(loadConfig(cwd), chat))
+  const file = saveLinks(cwd, removeLink(loadConfig(cwd), chat))
   console.log(`Removed ${chat} from ${file}`)
 }
 
@@ -471,7 +628,7 @@ async function replyCommand(rest: string[]): Promise<void> {
     } else {
       throw new Error('A policy belongs to one chat. Pass --chat <label>.')
     }
-    const file = saveConfig(cwd, config)
+    const file = saveLinks(cwd, config)
     console.log(`Guardado en ${file}`)
     printReplySummary(config)
     return
@@ -548,7 +705,7 @@ async function interactiveReply(cwd: string): Promise<void> {
       }
       if (lines.length > 0) link.policy = lines.join('\n').trim().slice(0, 8000)
     }
-    const file = saveConfig(cwd, config)
+    const file = saveLinks(cwd, config)
     console.log(`Guardado en ${file}`)
     printReplySummary(loadConfig(cwd))
   } finally {
@@ -596,10 +753,216 @@ function helpText(): string {
   claude [claude args...]     Start Claude Code with this WhatsApp channel
   unlink <jid>
   flush [--hours 12]            Re-queue stored messages from linked chats
+  doctor                        Check Node, Claude Code, socket, tunnel, daemon and links
+  remote setup --host <ssh-host> --socket <server daemon.sock>
+                                Use a daemon on a VPS through an SSH tunnel (launchd or systemd --user keeps it up)
+  remote status | sync | uninstall
+  logs [--follow] [--component daemon|transport|mcp] [--since 2h] [--level warn] [--grep text]
+                                Diagnostic logs (~/.claude-whatsapp/logs); see logs --help
   mock-ingest --chat <jid> --text <message> [--sender <jid>] [--name <name>]
   demo                          In-memory round trip, no WhatsApp account
   plugin-path                   Directory to pass to claude --plugin-dir
 
 State lives in ~/.claude-whatsapp/ (override with WHATSAPP_CHANNEL_HOME).
+Diagnostic logging is on by default; WHATSAPP_CHANNEL_DEBUG=info|0 makes it quieter.
 Set WHATSAPP_CHANNEL_TRANSPORT=mock to run the daemon without Baileys.`
+}
+
+function refuseInRemoteMode(home: string, what: string): void {
+  const remote = remoteConfig(home)
+  if (!remote) return
+  throw new Error(
+    `Remote mode is on (${remote.socket}), so "${what}" does not run on this computer: the daemon lives on ${remote.host ?? 'the remote host'}.\n` +
+      `  Status:  whatsapp-channel status   |   whatsapp-channel remote status\n` +
+      `  On the VPS: ssh ${remote.host ?? '<host>'} docker compose logs daemon   (or: systemctl status whatsapp-channel)\n` +
+      `  Back to local mode: whatsapp-channel remote uninstall`,
+  )
+}
+
+/** Save a links file and tell the daemon (local or remote) about it right away. */
+function saveLinks(cwd: string, config: ProjectConfig): string {
+  const file = saveConfig(cwd, config)
+  pendingSyncs.push(syncLinks(cwd))
+  return file
+}
+
+async function syncLinks(cwd: string): Promise<void> {
+  const home = homeDir()
+  try {
+    const client = await connectOrStart({ home, autostart: false, timeoutMs: 1_500 })
+    await client.request('register_project', { cwd })
+    client.close()
+  } catch {
+    if (remoteConfig(home)) console.error('(the remote daemon is unreachable; it gets this change the next time a session or command connects)')
+  }
+}
+
+async function remoteCommand(home: string, rest: string[]): Promise<void> {
+  const sub = rest[0] ?? 'status'
+  if (sub === 'setup') {
+    const host = flag(rest, '--host')
+    if (!host) throw new Error('Usage: whatsapp-channel remote setup --host <ssh-host> --socket <daemon.sock path on the server> [--local-socket <local path>] [--no-load]')
+    const remoteSocket = flag(rest, '--remote-socket') ?? flag(rest, '--socket')
+    if (!remoteSocket) throw new Error('Pass --socket <path of daemon.sock on the server>, the absolute path of state/daemon.sock in the server folder.')
+    if (!remoteSocket.startsWith('/')) throw new Error(`--socket must be an absolute path on the server (got "${remoteSocket}").`)
+    const socket = path.resolve(flag(rest, '--local-socket') ?? path.join(home, 'remote.sock'))
+    if (daemonAlive(home) && !rest.includes('--force')) {
+      throw new Error(`A local daemon is running (pid ${readPid(home)}). Stop it first (whatsapp-channel daemon stop): two daemons must never share the WhatsApp creds.`)
+    }
+    ensureHome(home)
+    const logFile = path.join(home, 'logs', 'tunnel.log')
+    fs.mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 })
+    const sshArgs = tunnelArgs(host, socket, remoteSocket)
+    const noLoad = rest.includes('--no-load')
+    if (process.platform === 'darwin') {
+      const plist = launchAgentPath()
+      fs.mkdirSync(path.dirname(plist), { recursive: true })
+      fs.writeFileSync(plist, launchAgentPlist('/usr/bin/ssh', sshArgs, logFile), { mode: 0o644 })
+      console.log(`wrote ${plist}`)
+    } else if (process.platform === 'linux') {
+      const unit = systemdUserUnitPath()
+      fs.mkdirSync(path.dirname(unit), { recursive: true })
+      fs.writeFileSync(unit, systemdUserUnit('/usr/bin/ssh', sshArgs, logFile), { mode: 0o644 })
+      console.log(`wrote ${unit}`)
+    } else {
+      throw new Error(`remote setup supports macOS (launchd) and Linux (systemd --user). On ${process.platform}, run the tunnel by hand: ssh ${sshArgs.join(' ')}`)
+    }
+    const file = writeChannelFileConfig(home, { mode: 'remote', socket, host, remoteSocket })
+    console.log(`wrote ${file}`)
+    if (!rest.includes('--no-token')) fetchRemoteToken(home, host, remoteSocket)
+    if (noLoad) {
+      console.log('not loaded (--no-load).')
+      return
+    }
+    if (process.platform === 'darwin') {
+      launchctl(['bootout', `${launchDomain()}/${TUNNEL_LABEL}`])
+      const boot = launchctl(['bootstrap', launchDomain(), launchAgentPath()])
+      if (boot.code !== 0) throw new Error(`launchctl bootstrap failed: ${boot.out}`)
+    } else {
+      systemctlUser(['daemon-reload'])
+      const boot = systemctlUser(['enable', '--now', TUNNEL_UNIT])
+      systemctlUser(['restart', TUNNEL_UNIT])
+      if (boot.code !== 0) throw new Error(`systemctl --user failed: ${boot.out}`)
+    }
+    console.log('tunnel started; waiting for the remote daemon...')
+    const deadline = Date.now() + 20_000
+    let last: unknown = null
+    while (Date.now() < deadline) {
+      try {
+        const client = await DaemonClient.connect(home, 1_500)
+        const pong = await client.request<{ connection?: string }>('ping')
+        client.close()
+        console.log(`remote daemon reachable, WhatsApp connection: ${pong.connection ?? '?'}`)
+        await remoteSync(home)
+        return
+      } catch (error) {
+        last = error
+        await sleep(500)
+      }
+    }
+    throw new Error(`The tunnel did not reach the daemon in 20s: ${last instanceof Error ? last.message : String(last)}. See ${logFile}`)
+  }
+  if (sub === 'status') {
+    const fileConfig = readChannelFileConfig(home)
+    const remote = remoteConfig(home)
+    console.log(`config: ${fileConfig ? JSON.stringify(fileConfig) : '(none: local mode)'}`)
+    console.log(`mode: ${remote ? `remote (${remote.source})` : 'local'}`)
+    console.log(`socket: ${clientSocketPath(home)} ${fs.existsSync(clientSocketPath(home)) ? '(exists)' : '(missing)'}`)
+    if (process.platform === 'linux') {
+      const unit = tunnelUnitState()
+      console.log(`systemd user unit ${TUNNEL_UNIT}: ${fs.existsSync(systemdUserUnitPath()) ? 'installed' : 'not installed'}, ${unit.state ?? '?'}`)
+    }
+    if (process.platform === 'darwin') {
+      const agent = tunnelAgentState()
+      console.log(`launch agent ${TUNNEL_LABEL}: ${fs.existsSync(launchAgentPath()) ? 'installed' : 'not installed'}, ${agent.loaded ? `loaded, state=${agent.state ?? '?'}${agent.pid ? ` pid=${agent.pid}` : ''}${agent.lastExit ? ` last exit=${agent.lastExit}` : ''}` : 'not loaded'}`)
+    }
+    try {
+      const started = Date.now()
+      const client = await DaemonClient.connect(home, 2_000)
+      const pong = await client.request<{ connection?: string; now?: number }>('ping')
+      client.close()
+      console.log(`daemon: reachable in ${Date.now() - started} ms, WhatsApp connection ${pong.connection ?? '?'}`)
+    } catch (error) {
+      console.log(`daemon: unreachable (${error instanceof Error ? error.message : String(error)})`)
+    }
+    return
+  }
+  if (sub === 'sync') {
+    await remoteSync(home)
+    return
+  }
+  if (sub === 'export-configs') {
+    for (const item of exportProjectConfigs(home)) console.log(`exported ${item.cwd} (${item.links} link(s))`)
+    return
+  }
+  if (sub === 'uninstall') {
+    if (process.platform === 'darwin') {
+      launchctl(['bootout', `${launchDomain()}/${TUNNEL_LABEL}`])
+      try {
+        fs.unlinkSync(launchAgentPath())
+        console.log(`removed ${launchAgentPath()}`)
+      } catch {
+        // not installed
+      }
+    }
+    if (process.platform === 'linux') {
+      systemctlUser(['disable', '--now', TUNNEL_UNIT])
+      try {
+        fs.unlinkSync(systemdUserUnitPath())
+        console.log(`removed ${systemdUserUnitPath()}`)
+      } catch {
+        // not installed
+      }
+      systemctlUser(['daemon-reload'])
+    }
+    const current = readChannelFileConfig(home)
+    if (current) {
+      writeChannelFileConfig(home, { ...current, mode: 'local' })
+      console.log('config.json set to mode=local (host kept for a later "remote setup").')
+    }
+    console.log('Local mode. A session started now may start a local daemon: only do that if the remote daemon is stopped.')
+    return
+  }
+  throw new Error('Usage: whatsapp-channel remote setup --host <ssh-host> [--remote-socket <path>] | status | sync | uninstall')
+}
+
+/**
+ * The daemon only accepts clients that present its token. Copy it from the server
+ * (next to daemon.sock) over ssh, so a fresh laptop can talk to the remote daemon.
+ */
+function fetchRemoteToken(home: string, host: string, remoteSocket: string): void {
+  const remoteToken = path.posix.join(path.posix.dirname(remoteSocket), 'token')
+  const quoted = "'" + remoteToken.replace(/'/g, "'\\''") + "'"
+  const result = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host, `cat ${quoted}`], { encoding: 'utf8' })
+  const token = (result.stdout ?? '').trim()
+  if (result.status !== 0 || !/^[0-9a-f]{32,}$/.test(token)) {
+    console.error(`(could not read the daemon token ${remoteToken} on ${host}; copy it to ${path.join(home, 'token')} yourself)`)
+    return
+  }
+  const local = path.join(home, 'token')
+  let previous = ''
+  try {
+    previous = fs.readFileSync(local, 'utf8').trim()
+  } catch {
+    previous = ''
+  }
+  if (previous === token) {
+    console.log('daemon token already matches the server')
+    return
+  }
+  fs.writeFileSync(local, token + '\n', { mode: 0o600 })
+  console.log(`copied the daemon token from ${host}:${remoteToken}`)
+}
+
+/** Send every registered project's links to the daemon (needed by a remote daemon to route while no session is open). */
+async function remoteSync(home: string): Promise<void> {
+  const client = await connectOrStart({ home, autostart: false, timeoutMs: 2_000 })
+  let count = 0
+  for (const project of readProjectRegistry(home)) {
+    if (!fs.existsSync(path.join(project.cwd, '.whatsapp-links.json'))) continue
+    await client.request('register_project', { cwd: project.cwd })
+    count += 1
+  }
+  client.close()
+  console.log(`synced links of ${count} project(s) to the daemon`)
 }

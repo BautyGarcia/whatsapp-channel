@@ -1,0 +1,22 @@
+# systemd alternative to Docker. Adjust User and paths, then:
+#   sudo cp deploy/whatsapp-channel.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now whatsapp-channel
+[Unit]
+Description=whatsapp-channel daemon (WhatsApp linked device for Claude Code)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=whatsapp
+Group=whatsapp
+WorkingDirectory=/opt/whatsapp-channel/app
+Environment=WHATSAPP_CHANNEL_HOME=/opt/whatsapp-channel/state
+ExecStart=/usr/bin/node /opt/whatsapp-channel/app/dist/daemon-main.js --home /opt/whatsapp-channel/state
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

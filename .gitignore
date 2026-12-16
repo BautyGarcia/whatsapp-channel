@@ -5,3 +5,16 @@ dist/
 .DS_Store
 *.sock
 coverage/
+
+# Runtime state: WhatsApp credentials, message database, logs, media, daemon token. Never commit these.
+state/
+auth/
+logs/
+media/
+messages.sqlite*
+token
+config.json
+projects.json
+project-configs/
+.env
+.env.*

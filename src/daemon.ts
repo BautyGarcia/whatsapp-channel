@@ -2,8 +2,11 @@ import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { presentChats } from './chat-directory.js'
+import { baseName, startClockWatch } from './diagnostics.js'
+import { nullLogger, type Logger } from './log.js'
 import { loadDesktopNames } from './desktop-names.js'
-import { loadConfig, type ProjectConfig } from './config.js'
+import { emptyConfig, loadConfig, parseConfig, type ProjectConfig } from './config.js'
+import { readEntries, type LogFilter } from './logs-view.js'
 import { pickDelay, sleep } from './delay.js'
 import { senderAllowed } from './jid.js'
 import { LidIndex, readSelfProfile, type SelfProfile } from './lid-map.js'
@@ -13,6 +16,9 @@ import {
   dbPath,
   ensureHome,
   ensureToken,
+  linksPath,
+  projectConfigCacheDir,
+  projectConfigCachePath,
   projectId,
   readProjectRegistry,
   rememberProject,
@@ -29,11 +35,17 @@ type SocketState = {
   authed: boolean
   projectId?: string
   cwd?: string
+  clientPid?: number
+  connectedAt: number
+  requests: number
 }
 
 type Subscriber = {
   socket: net.Socket
   projectId: string
+  cwd: string
+  clientPid?: number
+  since: number
   send: (value: unknown) => void
 }
 
@@ -44,6 +56,8 @@ export type DaemonOptions = {
   delay?: (ms: number) => Promise<void>
   random?: () => number
   log?: (line: string) => void
+  /** Structured diagnostic logger (see log.ts). */
+  logger?: Logger
 }
 
 export class Daemon {
@@ -51,6 +65,11 @@ export class Daemon {
   private readonly delay: (ms: number) => Promise<void>
   private readonly random: () => number
   private readonly log: (line: string) => void
+  private readonly dlog: Logger
+  private clockWatch: { stop: () => void } | null = null
+  private lastInboundAt: number | null = null
+  private lastLiveInboundAt: number | null = null
+  private lastPushAt: number | null = null
   private store: MessageStore | null = null
   private server: net.Server | null = null
   private readonly sockets = new Map<net.Socket, SocketState>()
@@ -65,6 +84,7 @@ export class Daemon {
     this.delay = options.delay ?? sleep
     this.random = options.random ?? Math.random
     this.log = options.log ?? (() => {})
+    this.dlog = options.logger ?? nullLogger
     this.lidIndex = new LidIndex(authDir(options.home))
   }
 
@@ -89,6 +109,7 @@ export class Daemon {
         this.handleInbound(message, kind)
       } catch (error) {
         this.log(`inbound failed: ${error instanceof Error ? error.message : String(error)}`)
+        this.dlog.error('inbound_failed', { id: message.id, chat: message.chatJid, kind, error })
       }
     })
     this.options.transport.onChat((chat) => {
@@ -96,18 +117,25 @@ export class Daemon {
         this.store?.upsertChat(chat)
       } catch (error) {
         this.log(`chat update failed: ${error instanceof Error ? error.message : String(error)}`)
+        this.dlog.warn('chat_update_failed', { chat: chat.jid, error })
       }
     })
     this.options.transport.onStatus((status) => {
       this.transportStatus = status
       this.log(`transport ${status.state}${status.detail ? ` (${status.detail})` : ''}`)
+      this.dlog.info('transport_status', { state: status.state, detail: status.detail, selfIds: status.selfIds.length, subscribers: this.subscribers.length })
     })
     await this.listen()
     this.transportDone = this.options.transport.start()
     this.log(`listening on ${daemonSocketPath(this.options.home)}`)
+    this.dlog.info('daemon_listening', { sock: daemonSocketPath(this.options.home), transport: this.options.transport.mode })
+    this.clockWatch = startClockWatch(this.dlog, { snapshot: () => this.heartbeatSnapshot() })
   }
 
-  async close(): Promise<void> {
+  async close(reason = 'close'): Promise<void> {
+    this.dlog.warn('daemon_close', { reason, sockets: this.sockets.size, subscribers: this.subscribers.length })
+    this.clockWatch?.stop()
+    this.clockWatch = null
     for (const socket of this.sockets.keys()) socket.destroy()
     this.sockets.clear()
     this.subscribers.splice(0, this.subscribers.length)
@@ -127,6 +155,30 @@ export class Daemon {
     }
     this.store?.close()
     this.store = null
+  }
+
+  private heartbeatSnapshot(): Record<string, unknown> {
+    const ago = (at: number | null) => (at === null ? null : Math.round((this.now() - at) / 1000))
+    let pending: { project: string; pending: number }[] = []
+    try {
+      pending = (this.store?.listProjects() ?? []).map((project) => ({
+        project: baseName(project.cwd),
+        pending: this.store?.countPending(project.id) ?? 0,
+      }))
+    } catch {
+      // diagnostics only
+    }
+    const transport = this.options.transport as { snapshot?: () => Record<string, unknown> }
+    return {
+      connection: this.options.transport.status().state,
+      transport: transport.snapshot?.(),
+      subscribers: this.subscribers.map((sub) => ({ project: baseName(sub.cwd), pid: sub.clientPid ?? null, forSec: Math.round((this.now() - sub.since) / 1000) })),
+      sockets: this.sockets.size,
+      pending: pending.filter((item) => item.pending > 0),
+      lastInboundAgoSec: ago(this.lastInboundAt),
+      lastLiveInboundAgoSec: ago(this.lastLiveInboundAt),
+      lastPushAgoSec: ago(this.lastPushAt),
+    }
   }
 
   private async listen(): Promise<void> {
@@ -152,8 +204,9 @@ export class Daemon {
   }
 
   private onSocket(socket: net.Socket): void {
-    const state: SocketState = { authed: false }
+    const state: SocketState = { authed: false, connectedAt: Date.now(), requests: 0 }
     this.sockets.set(socket, state)
+    this.dlog.debug('socket_open', { sockets: this.sockets.size })
     let buffer = ''
     socket.setEncoding('utf8')
     socket.on('data', (chunk: string) => {
@@ -170,13 +223,29 @@ export class Daemon {
         newline = buffer.indexOf('\n')
       }
     })
-    socket.on('close', () => {
+    socket.on('close', (hadError: boolean) => {
       this.sockets.delete(socket)
+      let removed = 0
       for (let i = this.subscribers.length - 1; i >= 0; i -= 1) {
-        if (this.subscribers[i]?.socket === socket) this.subscribers.splice(i, 1)
+        if (this.subscribers[i]?.socket === socket) {
+          this.subscribers.splice(i, 1)
+          removed += 1
+        }
       }
+      const fields = {
+        project: state.cwd ? baseName(state.cwd) : null,
+        clientPid: state.clientPid ?? null,
+        hadError,
+        wasSubscriber: removed > 0,
+        connectedForSec: Math.round((Date.now() - state.connectedAt) / 1000),
+        requests: state.requests,
+        subscribersLeft: this.subscribers.length,
+      }
+      if (removed > 0) this.dlog.warn('unsubscribed', { ...fields, note: 'session socket closed; events for this project stay pending until a session subscribes again' })
+      else this.dlog.debug('socket_closed', fields)
     })
-    socket.on('error', () => {
+    socket.on('error', (error) => {
+      this.dlog.warn('socket_error', { project: state.cwd ? baseName(state.cwd) : null, clientPid: state.clientPid ?? null, error })
       socket.destroy()
     })
   }
@@ -192,12 +261,16 @@ export class Daemon {
     const id = typeof parsed.id === 'string' ? parsed.id : null
     const method = typeof parsed.method === 'string' ? parsed.method : ''
     const params = parsed.params && typeof parsed.params === 'object' ? (parsed.params as Record<string, unknown>) : {}
+    const started = Date.now()
+    state.requests += 1
     void this.dispatch(socket, state, id, method, params)
       .then((result) => {
+        this.dlog.debug('request', { method, ms: Date.now() - started, project: state.cwd ? baseName(state.cwd) : null, clientPid: state.clientPid ?? null })
         if (method === 'shutdown') {
+          this.dlog.warn('shutdown_requested', { clientPid: state.clientPid ?? null })
           this.send(socket, { id, ok: true, result })
           setTimeout(() => {
-            void this.close()
+            void this.close('shutdown_rpc')
           }, 30)
           return
         }
@@ -205,6 +278,7 @@ export class Daemon {
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
+        this.dlog.warn('request_failed', { method, ms: Date.now() - started, project: state.cwd ? baseName(state.cwd) : null, clientPid: state.clientPid ?? null, error: message })
         this.send(socket, { id, ok: false, error: message })
       })
   }
@@ -221,10 +295,27 @@ export class Daemon {
       const token = typeof params.token === 'string' ? params.token : ''
       if (!tokensMatch(token, ensureToken(this.options.home))) throw new Error('Bad daemon token.')
       state.authed = true
+      if (typeof params.clientPid === 'number') state.clientPid = params.clientPid
+      this.dlog.debug('hello', { clientPid: state.clientPid ?? null })
       return { protocol: 1 }
     }
     if (!state.authed) throw new Error('Send hello before any other request.')
+    if (typeof params.cwd === 'string' && params.cwd.trim() && 'links' in params) {
+      this.syncProjectConfig(params.cwd, params.links)
+    }
     switch (method) {
+      case 'ping':
+        return { pong: true, now: this.now(), connection: this.options.transport.status().state }
+      case 'logs_tail':
+        return this.logsTail(params)
+      case 'read_media':
+        return this.readMedia(
+          requireString(params, 'cwd'),
+          requireString(params, 'chatJid'),
+          requireString(params, 'messageId'),
+          optionalNumber(params, 'offset') ?? 0,
+          optionalNumber(params, 'length') ?? 512 * 1024,
+        )
       case 'status':
         return this.statusPayload()
       case 'register_project':
@@ -296,15 +387,35 @@ export class Daemon {
     state.projectId = project.id
     state.cwd = project.cwd
     const existing = this.subscribers.find((sub) => sub.socket === socket)
-    if (existing) existing.projectId = project.id
-    else {
+    if (existing) {
+      existing.projectId = project.id
+      existing.cwd = project.cwd
+    } else {
       this.subscribers.push({
         socket,
         projectId: project.id,
+        cwd: project.cwd,
+        clientPid: state.clientPid,
+        since: this.now(),
         send: (value) => this.send(socket, value),
       })
     }
-    const backlog = this.store?.pendingForProject(project.id, 200) ?? []
+    const backlogConfig = this.safeProjectConfig(project.cwd)
+    const backlog = (this.store?.pendingForProject(project.id, 200) ?? []).map((message) => {
+      const link = findLink(backlogConfig, message.chatJid, this.sameChat, message.isGroup ? null : message.senderPn)
+      return link ? { ...message, linkChat: link.chat } : message
+    })
+    this.dlog.info('subscribed', {
+      project: baseName(project.cwd),
+      cwd: project.cwd,
+      projectId: project.id,
+      clientPid: state.clientPid ?? null,
+      alreadySubscribed: Boolean(existing),
+      backlog: backlog.length,
+      backlogIds: backlog.slice(0, 10).map((message) => message.id),
+      subscribersNow: this.subscribers.length,
+      connection: this.options.transport.status().state,
+    })
     return { projectId: project.id, cwd: project.cwd, backlog }
   }
 
@@ -319,7 +430,9 @@ export class Daemon {
       }
       return { id: record.id, chatJid: record.chatJid }
     })
-    return { updated: this.store?.markDelivered(state.projectId, items, this.now()) ?? 0 }
+    const updated = this.store?.markDelivered(state.projectId, items, this.now()) ?? 0
+    this.dlog.info('ack', { project: state.cwd ? baseName(state.cwd) : state.projectId, ids: items.map((item) => item.id), updated })
+    return { updated }
   }
 
   private async reply(cwd: string, chatJid: string, text: string, quoteId: string | undefined): Promise<unknown> {
@@ -355,6 +468,7 @@ export class Daemon {
         rawMessage: null,
       }
       this.store?.upsertMessage(outbound, this.options.transport.mode === 'mock' ? 'mock' : 'live')
+      this.dlog.info('reply_sent', { project: baseName(cwd), chat: chatJid, id: sent.id, textLen: text.length, delayedMs: ms, quote: quoteId ?? null })
       return { id: sent.id, chatJid, label: link.label, delayedMs: ms, reply: config.reply }
     } finally {
       await this.options.transport.typing(chatJid, false).catch(() => {})
@@ -393,6 +507,28 @@ export class Daemon {
     const messages = collected.slice(-bounded).filter((message) =>
       message.fromMe || senderAllowed(link.allow, message.senderJid, message.senderPn),
     )
+    this.dlog.info('fetch_result', {
+      project: baseName(cwd),
+      chat: chatJid,
+      aliases: this.aliasJids(chatJid),
+      asked: bounded,
+      collected: collected.length,
+      returned: messages.length,
+      filteredBySenderAllow: collected.slice(-bounded).length - messages.length,
+      newestFirst: messages
+        .slice(-10)
+        .reverse()
+        .map((message) => ({
+          id: message.id,
+          t: new Date(message.timestamp).toISOString(),
+          fromMe: message.fromMe,
+          ingest: message.ingest,
+          mediaKind: message.mediaKind,
+          hasMedia: message.hasMedia,
+          bodyLen: message.body.length,
+          bodyIsPlaceholder: message.hasMedia && message.body === `[${message.mediaKind}]`,
+        })),
+    })
     return {
       chatJid,
       label: link.label,
@@ -438,7 +574,7 @@ export class Daemon {
     const labels: { chat: string; label: string }[] = []
     for (const project of readProjectRegistry(this.options.home)) {
       try {
-        for (const link of loadConfig(project.cwd).links) {
+        for (const link of this.projectConfig(project.cwd).links) {
           if (link.label.trim()) labels.push({ chat: link.chat, label: link.label.trim() })
         }
       } catch {
@@ -504,14 +640,16 @@ export class Daemon {
       rawKey: stored.rawKeyJson ? (JSON.parse(stored.rawKeyJson) as Record<string, unknown>) : null,
       rawMessage: raw,
     }
+    this.dlog.info('download_start', { project: baseName(cwd), chat: chatJid, id: messageId, mediaKind: stored.mediaKind, mime: stored.mediaMime, hasRaw: raw !== null })
     const file = await this.options.transport.download(inbound)
+    this.dlog.info('download_done', { id: messageId, bytes: file.bytes, mime: file.mime })
     this.store?.setMedia(stored.chatJid, messageId, file.path, file.mime)
     return file
   }
 
   private backlogSummary(cwd: string): unknown {
     const project = this.register(cwd)
-    const config = safeConfig(project.cwd)
+    const config = this.safeProjectConfig(project.cwd)
     return {
       projectId: project.id,
       pending: this.store?.countPending(project.id) ?? 0,
@@ -568,7 +706,7 @@ export class Daemon {
         const decision = routeMessage(message, project.config, this.options.transport.selfIds(), this.sameChat)
         if (!decision.deliver) continue
         const inserted = this.store?.insertPending(project.id, message.id, message.chatJid, this.now())
-        if (inserted) queued.push(message)
+        if (inserted) queued.push({ ...message, linkChat: decision.link?.chat })
       }
     }
     this.pushToProject(project.id, queued)
@@ -593,6 +731,22 @@ export class Daemon {
   }
 
   private handleInbound(message: InboundMessage, kind: 'live' | 'history'): void {
+    const now = this.now()
+    this.lastInboundAt = now
+    if (kind === 'live') this.lastLiveInboundAt = now
+    const base = {
+      kind,
+      id: message.id,
+      chat: message.chatJid,
+      senderJid: message.senderJid,
+      senderPn: message.senderPn,
+      fromMe: message.fromMe,
+      isGroup: message.isGroup,
+      mediaKind: message.mediaKind,
+      bodyLen: message.body.length,
+      ageSec: Math.round((now - message.timestamp) / 1000),
+      connection: this.options.transport.status().state,
+    }
     const preview = message.body.slice(0, 80)
     this.store?.upsertChat({
       jid: message.chatJid,
@@ -601,8 +755,18 @@ export class Daemon {
       lastMessageAt: message.timestamp,
       preview: null,
     })
-    const projects = this.projects().filter((project) => findLink(project.config, message.chatJid, this.sameChat, message.isGroup ? null : message.senderPn))
-    if (projects.length === 0) return
+    const allProjects = this.projects()
+    const projects = allProjects.filter((project) => findLink(project.config, message.chatJid, this.sameChat, message.isGroup ? null : message.senderPn))
+    if (projects.length === 0) {
+      this.dlog.debug('inbound_unlinked', {
+        ...base,
+        aliases: this.aliasJids(message.chatJid),
+        linkedChats: [...new Set(allProjects.flatMap((project) => project.config.links.map((link) => link.chat)))],
+        note: 'no project links this chat (or its phone/@lid alias); stored nowhere except the chat directory',
+      })
+      return
+    }
+    this.dlog.info('inbound', { ...base, projects: projects.map((project) => baseName(project.cwd)) })
     this.store?.upsertChat({
       jid: message.chatJid,
       name: this.directoryName(message),
@@ -611,23 +775,68 @@ export class Daemon {
       preview,
     })
     this.store?.upsertMessage(message, kind === 'history' ? 'history' : this.options.transport.mode === 'mock' ? 'mock' : 'live')
-    if (kind === 'history') return
+    if (kind === 'history') {
+      const wouldDeliver = projects.map((project) => {
+        const decision = routeMessage(message, project.config, this.options.transport.selfIds(), this.sameChat)
+        return { project: baseName(project.cwd), deliver: decision.deliver, reason: decision.reason }
+      })
+      this.dlog.warn('history_not_pushed', {
+        ...base,
+        wouldDeliver,
+        subscribers: this.subscribers.length,
+        note: 'ingested as history (Baileys upsert type was not notify, and it was not a recent incoming offline-queued message): stored, NOT pushed as a channel event',
+      })
+      return
+    }
     const stored = this.store?.getMessage(message.chatJid, message.id)
-    if (!stored) return
+    if (!stored) {
+      this.dlog.error('stored_message_missing', base)
+      return
+    }
     for (const project of projects) {
       const decision = routeMessage(message, project.config, this.options.transport.selfIds(), this.sameChat)
+      const label = baseName(project.cwd)
+      this.dlog.info('route', {
+        id: message.id,
+        project: label,
+        deliver: decision.deliver,
+        reason: decision.reason,
+        linkChat: decision.link?.chat,
+        linkLabel: decision.link?.label,
+        linkMode: decision.link?.mode,
+        chat: message.chatJid,
+        senderPn: message.senderPn,
+        aliases: this.aliasJids(message.chatJid),
+      })
       if (!decision.deliver) continue
       const inserted = this.store?.insertPending(project.id, message.id, message.chatJid, this.now())
+      this.dlog.info('pending_insert', { id: message.id, project: label, inserted: Boolean(inserted) })
       if (!inserted) continue
-      this.pushToProject(project.id, [stored])
+      this.pushToProject(project.id, [{ ...stored, linkChat: decision.link?.chat }])
     }
   }
 
   private pushToProject(projectId: string, messages: StoredMessage[]): void {
     if (messages.length === 0) return
-    for (const sub of this.subscribers) {
-      if (sub.projectId !== projectId) continue
+    const targets = this.subscribers.filter((sub) => sub.projectId === projectId)
+    for (const sub of targets) {
       for (const message of messages) sub.send({ push: 'message', message })
+    }
+    this.lastPushAt = this.now()
+    const fields = {
+      projectId,
+      ids: messages.map((message) => message.id),
+      subscribersForProject: targets.map((sub) => ({ pid: sub.clientPid ?? null, project: baseName(sub.cwd) })),
+      subscribersTotal: this.subscribers.length,
+    }
+    if (targets.length === 0) {
+      this.dlog.warn('push_no_subscribers', {
+        ...fields,
+        otherSubscribers: this.subscribers.map((sub) => baseName(sub.cwd)),
+        note: 'message is stored as pending; it reaches a session only when one subscribes for this project',
+      })
+    } else {
+      this.dlog.info('push', fields)
     }
   }
 
@@ -644,7 +853,7 @@ export class Daemon {
     const views: ProjectView[] = []
     for (const project of map.values()) {
       try {
-        views.push({ ...project, config: loadConfig(project.cwd) })
+        views.push({ ...project, config: this.projectConfig(project.cwd) })
       } catch (error) {
         this.log(`skip ${project.cwd}: ${error instanceof Error ? error.message : String(error)}`)
       }
@@ -654,8 +863,97 @@ export class Daemon {
 
   private requireProject(cwd: string): ProjectView {
     const registered = this.register(cwd)
-    const config = loadConfig(registered.cwd)
+    const config = this.projectConfig(registered.cwd)
     return { ...registered, config }
+  }
+
+  /**
+   * A project's links. The project folder's own .whatsapp-links.json wins when
+   * this daemon can read it (local mode). A daemon on another machine (remote
+   * mode) uses the copy that clients send with each request.
+   */
+  private projectConfig(cwd: string): ProjectConfig {
+    if (fs.existsSync(linksPath(cwd))) return loadConfig(cwd)
+    const cached = projectConfigCachePath(this.options.home, cwd)
+    if (!fs.existsSync(cached)) return emptyConfig()
+    const record = JSON.parse(fs.readFileSync(cached, 'utf8')) as { links?: unknown }
+    if (typeof record.links !== 'string') return emptyConfig()
+    return parseConfig(JSON.parse(record.links))
+  }
+
+  private safeProjectConfig(cwd: string): ProjectConfig {
+    try {
+      return this.projectConfig(cwd)
+    } catch {
+      return { links: [], reply: 'ask', sendDelayMs: { min: 600, max: 1800 } }
+    }
+  }
+
+  private syncProjectConfig(cwd: string, links: unknown): void {
+    const file = projectConfigCachePath(this.options.home, cwd)
+    try {
+      if (links === null) {
+        if (fs.existsSync(file)) {
+          fs.unlinkSync(file)
+          this.dlog.info('project_config_removed', { project: baseName(cwd), cwd })
+        }
+        return
+      }
+      if (typeof links !== 'string') return
+      parseConfig(JSON.parse(links))
+      let previous: string | null = null
+      try {
+        previous = (JSON.parse(fs.readFileSync(file, 'utf8')) as { links?: string }).links ?? null
+      } catch {
+        previous = null
+      }
+      if (previous === links) return
+      fs.mkdirSync(projectConfigCacheDir(this.options.home), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(file, JSON.stringify({ cwd: path.resolve(cwd), links, updatedAt: new Date(this.now()).toISOString() }, null, 2) + '\n', { mode: 0o600 })
+      this.register(cwd)
+      this.dlog.info('project_config_synced', { project: baseName(cwd), cwd, bytes: links.length, first: previous === null })
+    } catch (error) {
+      this.dlog.warn('project_config_rejected', { project: baseName(cwd), cwd, error })
+    }
+  }
+
+  private logsTail(params: Record<string, unknown>): { entries: unknown[]; total: number } {
+    const list = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : undefined)
+    const filter: LogFilter = {
+      sinceMs: typeof params.sinceMs === 'number' ? params.sinceMs : this.now() - 60 * 60 * 1000,
+      components: list(params.components),
+      events: list(params.events),
+      minLevel: typeof params.minLevel === 'string' ? (params.minLevel as LogFilter['minLevel']) : undefined,
+      grep: typeof params.grep === 'string' ? params.grep : undefined,
+      project: typeof params.project === 'string' ? params.project : undefined,
+    }
+    const lines = Math.min(Math.max(typeof params.lines === 'number' ? params.lines : 400, 1), 5_000)
+    const entries = readEntries(this.options.home, filter)
+    return { entries: entries.slice(-lines), total: entries.length }
+  }
+
+  /** Media bytes for a client on another machine, in base64 chunks. Same checks as download. */
+  private async readMedia(cwd: string, chatJid: string, messageId: string, offset: number, length: number): Promise<unknown> {
+    const file = (await this.download(cwd, chatJid, messageId)) as { path: string; mime?: string; bytes?: number }
+    const total = fs.statSync(file.path).size
+    const size = Math.max(0, Math.min(Math.floor(length), 1024 * 1024, total - offset))
+    const buffer = Buffer.alloc(size)
+    if (size > 0) {
+      const fd = fs.openSync(file.path, 'r')
+      try {
+        fs.readSync(fd, buffer, 0, size, offset)
+      } finally {
+        fs.closeSync(fd)
+      }
+    }
+    return {
+      name: path.basename(file.path),
+      mime: file.mime ?? 'application/octet-stream',
+      total,
+      offset,
+      data: buffer.toString('base64'),
+      eof: offset + size >= total,
+    }
   }
 
   private requireOpen(): void {
@@ -705,13 +1003,6 @@ function optionalNumber(params: Record<string, unknown>, key: string): number | 
   return value
 }
 
-function safeConfig(cwd: string): ProjectConfig {
-  try {
-    return loadConfig(cwd)
-  } catch {
-    return { links: [], reply: 'ask', sendDelayMs: { min: 600, max: 1800 } }
-  }
-}
 
 export function publicMessage(message: StoredMessage): Record<string, unknown> {
   return {

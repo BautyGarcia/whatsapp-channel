@@ -41,6 +41,20 @@ export type ChannelNotification = {
 export type NotificationOptions = {
   projectReply?: ReplyMode
   recent?: StoredMessage[]
+  /** The message waited in the daemon while this session was not connected (backlog after a gap). */
+  late?: boolean
+  now?: number
+}
+
+/** Backlog younger than this is just the normal startup handoff, not worth a header. */
+export const LATE_THRESHOLD_MS = 60_000
+
+export function lateHeader(timestamp: number, now = Date.now()): string | null {
+  const ageMs = now - timestamp
+  if (ageMs < LATE_THRESHOLD_MS) return null
+  const minutes = Math.round(ageMs / 60_000)
+  const age = minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`
+  return `Delivered late: this message reached WhatsApp at ${formatWhen(timestamp)} (Argentina time, ${age} ago) while this Claude session was disconnected from the WhatsApp daemon. It is being delivered now, after reconnecting. Check the recent conversation before answering; it may already be handled or stale.`
 }
 
 function formatWhen(timestamp: number): string {
@@ -91,6 +105,10 @@ export function formatNotification(
     `Message id: ${message.id}`,
     `Reply mode for this chat: ${reply}.`,
   ]
+  if (options.late) {
+    const header = lateHeader(message.timestamp, options.now)
+    if (header) lines.splice(4, 0, header, '')
+  }
   if (reply === 'ask') {
     lines.push('ask means propose or call reply, and wait for the user to approve the send in the terminal.')
   } else {
@@ -101,6 +119,9 @@ export function formatNotification(
   }
   if (message.hasMedia) {
     lines.push(`Attachment: ${message.mediaKind ?? 'file'}${message.mediaMime ? ` (${message.mediaMime})` : ''}`)
+    if (message.mediaKind === 'audio') {
+      lines.push('This is a voice or audio message. WhatsApp sends no transcript, so the text below is only a placeholder. Say that you cannot hear it instead of guessing what it says; download_attachment only saves the file.')
+    }
   }
   const context = formatRecentContext(options.recent ?? [], message.id)
   if (context.length > 0) {

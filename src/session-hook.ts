@@ -1,5 +1,6 @@
 import { connectOrStart } from './client.js'
 import { loadConfig } from './config.js'
+import { createLogger } from './log.js'
 import { homeDir } from './paths.js'
 
 type HookInput = {
@@ -78,6 +79,8 @@ async function main(): Promise<void> {
   }
   const cwd = input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd()
   const home = homeDir()
+  const logger = createLogger({ home, component: 'hook', file: 'hook' })
+  logger.info('hook_start', { cwd, sessionId: input.session_id, event: input.hook_event_name, ppid: process.ppid })
   let configError: string | undefined
   let config
   try {
@@ -121,9 +124,12 @@ async function main(): Promise<void> {
     facts.connection = summary.connection
     facts.links = summary.links
     client.close()
-  } catch {
+    logger.info('hook_daemon_ok', { pending: summary.pending, connection: summary.connection, links: summary.links.length })
+  } catch (error) {
     facts.daemonUp = false
+    logger.warn('hook_daemon_unreachable', { error })
   }
+  if (configError) logger.warn('hook_config_error', { error: configError })
   const output = {
     hookSpecificOutput: {
       hookEventName: 'SessionStart',

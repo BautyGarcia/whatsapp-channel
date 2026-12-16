@@ -120,3 +120,76 @@ export function authDir(home: string): string {
 export function mediaDir(home: string): string {
   return path.join(home, 'media')
 }
+/**
+ * Where a session finds the daemon. Local mode (the default) talks to
+ * <home>/daemon.sock and may start a daemon. Remote mode talks to a socket that
+ * an SSH tunnel forwards to a daemon on another machine, and never starts a
+ * local daemon: two daemons with the same WhatsApp creds must never run.
+ *
+ * Remote mode is on when WHATSAPP_CHANNEL_SOCKET is set, or when
+ * <home>/config.json says {"mode":"remote"}.
+ */
+export type RemoteConfig = {
+  socket: string
+  host?: string
+  remoteSocket?: string
+  source: 'env' | 'file'
+}
+
+export function configFilePath(home: string): string {
+  return path.join(home, 'config.json')
+}
+
+export function expandHome(value: string): string {
+  if (value === '~') return os.homedir()
+  if (value.startsWith('~/')) return path.join(os.homedir(), value.slice(2))
+  return value
+}
+
+export type ChannelFileConfig = { mode?: string; socket?: string; host?: string; remoteSocket?: string }
+
+export function readChannelFileConfig(home: string): ChannelFileConfig | null {
+  const file = configFilePath(home)
+  if (!fs.existsSync(file)) return null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as unknown
+    return parsed && typeof parsed === 'object' ? (parsed as ChannelFileConfig) : null
+  } catch (error) {
+    throw new Error(`Could not parse ${file}: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+export function remoteConfig(home: string): RemoteConfig | null {
+  const fromEnv = process.env.WHATSAPP_CHANNEL_SOCKET
+  if (fromEnv && fromEnv.trim()) return { socket: path.resolve(expandHome(fromEnv.trim())), source: 'env' }
+  const file = readChannelFileConfig(home)
+  if (!file || file.mode !== 'remote') return null
+  const socket = typeof file.socket === 'string' && file.socket.trim() ? expandHome(file.socket.trim()) : path.join(home, 'remote.sock')
+  return {
+    socket: path.resolve(socket),
+    host: typeof file.host === 'string' ? file.host : undefined,
+    remoteSocket: typeof file.remoteSocket === 'string' ? file.remoteSocket : undefined,
+    source: 'file',
+  }
+}
+
+/** Socket a client (MCP, hook, CLI) connects to: the remote tunnel in remote mode, the local daemon otherwise. */
+export function clientSocketPath(home: string): string {
+  return remoteConfig(home)?.socket ?? daemonSocketPath(home)
+}
+
+export function writeChannelFileConfig(home: string, config: ChannelFileConfig): string {
+  ensureHome(home)
+  const file = configFilePath(home)
+  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', { mode: 0o600 })
+  return file
+}
+
+/** Copies of each project's .whatsapp-links.json, sent by clients, so a daemon on another machine can route. */
+export function projectConfigCacheDir(home: string): string {
+  return path.join(home, 'project-configs')
+}
+
+export function projectConfigCachePath(home: string, cwd: string): string {
+  return path.join(projectConfigCacheDir(home), `${projectId(cwd)}.json`)
+}

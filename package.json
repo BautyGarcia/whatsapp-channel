@@ -1,6 +1,6 @@
 {
   "name": "personal-whatsapp-channel",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Claude Code channel plugin that pushes linked personal WhatsApp chats into a running session.",
   "type": "module",
   "license": "MIT",
@@ -19,6 +19,10 @@
     "examples",
     "README.md",
     "LICENSE",
+    "docs",
+    "deploy",
+    "AGENTS.md",
+    "CHANGELOG.md",
     "patches"
   ],
   "scripts": {
