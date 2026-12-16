@@ -17,6 +17,7 @@ import { authDir, clientSocketPath, ensureHome, homeDir, mediaDir, pidPath, read
 import { exportProjectConfigs, launchAgentPath, launchAgentPlist, launchDomain, launchctl, systemdUserUnit, systemdUserUnitPath, systemctlUser, TUNNEL_LABEL, TUNNEL_UNIT, tunnelAgentState, tunnelArgs, tunnelUnitState } from './remote.js'
 import type { ProjectConfig } from './config.js'
 import type { LogEntry } from './logs-view.js'
+import { runMeeting } from './meeting/command.js'
 import { runDoctor } from './doctor.js'
 import { createLogger, logsDir, type LogLevel } from './log.js'
 import { filesSince, formatEntry, listLogFiles, matches, parseLine, parseSince, readEntries, type LogFilter } from './logs-view.js'
@@ -73,6 +74,9 @@ async function main(cmd: string, rest: string[]): Promise<void> {
       return
     case 'doctor':
       process.exitCode = await runDoctor(home, flag(rest, '--project') ?? process.cwd())
+      return
+    case 'meeting':
+      await runMeeting(rest, { cwd: process.cwd(), home })
       return
     case 'mock-ingest':
       await mockIngest(home, rest)
@@ -759,6 +763,11 @@ function helpText(): string {
   remote status | sync | uninstall
   logs [--follow] [--component daemon|transport|mcp] [--since 2h] [--level warn] [--grep text]
                                 Diagnostic logs (~/.claude-whatsapp/logs); see logs --help
+  meeting [--title <text>] [--setup] [--model small|mini]
+                                Record a call on this Mac (mic + other side), transcribe it locally
+                                in Spanish (Voxtral, MLX) into ./meetings/, and hand it to this project's Claude session
+  meeting process <audio-dir> [--title <text>]   Transcribe an existing recording again
+  meeting devices               List audio inputs and apps that play audio
   mock-ingest --chat <jid> --text <message> [--sender <jid>] [--name <name>]
   demo                          In-memory round trip, no WhatsApp account
   plugin-path                   Directory to pass to claude --plugin-dir
@@ -827,7 +836,7 @@ async function remoteCommand(home: string, rest: string[]): Promise<void> {
     } else {
       throw new Error(`remote setup supports macOS (launchd) and Linux (systemd --user). On ${process.platform}, run the tunnel by hand: ssh ${sshArgs.join(' ')}`)
     }
-    const file = writeChannelFileConfig(home, { mode: 'remote', socket, host, remoteSocket })
+    const file = writeChannelFileConfig(home, { ...(readChannelFileConfig(home) ?? {}), mode: 'remote', socket, host, remoteSocket })
     console.log(`wrote ${file}`)
     if (!rest.includes('--no-token')) fetchRemoteToken(home, host, remoteSocket)
     if (noLoad) {

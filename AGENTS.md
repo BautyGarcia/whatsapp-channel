@@ -96,6 +96,10 @@ whatsapp-channel logs --since 30m --level warn
 
 Ask the user to have someone send a message in a linked chat. It should appear in the Claude Code session as a channel event.
 
+## 7. Optional: meeting transcripts (macOS, Apple Silicon)
+
+`whatsapp-channel meeting` records a call and transcribes it locally (README "Meeting transcripts"). It needs the Xcode Command Line Tools (`xcode-select --install`), `uv`, and disk space for the model (15 GB for the default Voxtral Small 4-bit, 3.2 GB for `--model mini`). The first run is interactive (device selection), so the user runs it in their own terminal: macOS asks that terminal for Microphone and System Audio Recording permission. Do not run it on the user's behalf without asking.
+
 ## If something fails
 
 - `daemon is not accepting clients`: local mode → `whatsapp-channel daemon`; VPS mode → `whatsapp-channel remote status` and check the tunnel log `~/.claude-whatsapp/logs/tunnel.log`.

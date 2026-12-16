@@ -112,8 +112,28 @@ Change reply modes and policies with `whatsapp-channel reply`, remove a link wit
 | `whatsapp-channel flush [--hours 12]` | Re-queue recent stored messages of linked chats. |
 | `whatsapp-channel remote setup --host <ssh-host> --socket <server daemon.sock>` | VPS mode: configure and start the tunnel. |
 | `whatsapp-channel remote status` / `sync` / `uninstall` | Tunnel status / resend project links / back to local mode. |
+| `whatsapp-channel meeting [--title X] [--setup] [--model mini]` | Record a call on this Mac and transcribe it locally into `./meetings/` (see below). |
+| `whatsapp-channel meeting process <audio-dir>` / `meeting devices` | Transcribe a recording again / list audio inputs and apps. |
 | `whatsapp-channel demo` | In-memory round trip, no WhatsApp account. |
 | `whatsapp-channel plugin-path` | Path for `claude --plugin-dir`. |
+
+## Meeting transcripts (macOS)
+
+`whatsapp-channel meeting` records a call on your Mac (Meet, a WhatsApp call, Zoom...), transcribes it locally in Spanish, and hands it to the Claude session of the project you run it in.
+
+```sh
+cd ~/projects/my-client
+whatsapp-channel meeting --title "kickoff"   # first run asks which mic and which "other side" to use
+# ...talk... press Enter (or Ctrl+C) to stop
+```
+
+- **Two tracks.** Your microphone, and the other side: all Mac audio or a single app (a Core Audio process tap, macOS 14.4+), or any input device such as BlackHole. Change them with `--setup`; they are saved in the `meeting` section of `~/.claude-whatsapp/config.json`, together with `labels` (default `Vos` / `Cliente`) and `model`.
+- **Transcription.** Silero VAD finds who speaks when (the timestamps come from it, not from the model), each speech segment is transcribed with [Voxtral](https://mistral.ai/news/voxtral) on MLX, the speaker bleed into the mic is removed, and both tracks are interleaved as `[mm:ss] Vos: ...` / `[mm:ss] Cliente: ...`, marking crosstalk with `(superpuesto)`. It runs after you stop; slow is fine.
+- **Models and memory.** Default: Voxtral Small 24B in 4 bits ([weights](https://huggingface.co/MarkusKaemmerer/Voxtral-Small-24B-2507-4bit-dense-encoder)): a 15 GB download and about 15 to 19 GB of memory while it runs, so a 32 GB Mac stays usable. `--model mini` uses Voxtral Mini 3B in 4 bits (3.2 GB download, about 6 GB of memory, faster, slightly less accurate). Needs Apple Silicon. The first run creates a Python environment with `uv` in `~/.claude-whatsapp/meeting-venv` and downloads the model with a progress bar. The Swift recorder is compiled on first use (needs the Xcode Command Line Tools: `xcode-select --install`).
+- **Output.** `meetings/YYYY-MM-DD-HHMM[-title].md` (header and dialogue) and a `.json` with the raw segments in the project; the audio stays in `~/.claude-whatsapp/meetings/<id>/`. In a git repo, `meetings/` is added to `.git/info/exclude`. If transcription fails, the audio is kept: retry with `whatsapp-channel meeting process <audio-dir>`.
+- **Claude.** The channel MCP watches `meetings/` and sends one event per new transcript (`kind=meeting`), also for transcripts written while no session was open. Following the `meeting-notes` skill, Claude writes `<name>.corrected.md` (fixes from project context, each change marked, nothing invented) and `<name>.summary.md` (summary, decisions, to-dos with owners, open questions, what the client asked for), and leaves the original untouched.
+- **Permissions.** macOS asks your terminal app (Terminal, iTerm, Warp...) for **Microphone** and **System Audio Recording**. If you denied them: System Settings > Privacy & Security > Microphone, and > Screen & System Audio Recording > "System Audio Recording Only", enable the terminal, then quit and reopen it. A track that stays digitally silent triggers a warning while recording.
+- **Tips.** Use headphones: without them your mic also records the other person from the speakers (the bleed is filtered, but headphones are cleaner). **Tell the other person you are recording**; in many places it is required.
 
 ## Configuration reference
 
@@ -180,4 +200,5 @@ Conecta tu WhatsApp personal con una sesión abierta de Claude Code. Los chats v
 - **Modo local:** `npm install`, `whatsapp-channel login` (escaneá el QR), `whatsapp-channel link` en la carpeta del proyecto y `whatsapp-channel claude`.
 - **Modo VPS:** el daemon corre en tu servidor con Docker y tu compu se conecta por un túnel SSH, así puede dormir sin perder mensajes. Ver [docs/VPS.md](docs/VPS.md).
 - **Que lo instale un agente:** pedile a Claude Code "configurame whatsapp-channel" y sigue [AGENTS.md](AGENTS.md).
+- **Reuniones:** `whatsapp-channel meeting` graba una llamada en la Mac (tu micrófono y el audio del otro lado), la transcribe localmente en español con Voxtral y se la pasa a la sesión de Claude del proyecto, que arma una versión corregida y un resumen. Usá auriculares y avisale a la otra persona que estás grabando.
 - **Riesgo:** no es la API oficial; WhatsApp puede limitar o bloquear el número. Los mensajes de clientes son contenido no confiable: dejá el modo `ask` y aprobá cada envío en la terminal.

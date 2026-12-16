@@ -1,0 +1,11 @@
+# Isolated venv for `whatsapp-channel meeting` (created at ~/.claude-whatsapp/meeting-venv with uv).
+mlx-voxtral==0.0.6
+mlx==0.32.5
+mlx-lm==0.32.2
+transformers==5.27.1
+mistral-common==1.13.1
+huggingface-hub==2.7.0
+onnxruntime==1.32.0
+soundfile==0.14.0
+soxr==1.2.0
+numpy==2.2.6

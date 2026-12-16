@@ -146,7 +146,17 @@ export function expandHome(value: string): string {
   return value
 }
 
-export type ChannelFileConfig = { mode?: string; socket?: string; host?: string; remoteSocket?: string }
+/** `whatsapp-channel meeting` choices, saved by `meeting --setup`. */
+export type MeetingConfig = {
+  mic: { uid: string; name?: string }
+  /** system | app:<bundle-id> | device:<uid> */
+  other: { source: string; name?: string }
+  labels?: { mic: string; other: string }
+  /** small | mini | a Hugging Face repo id */
+  model?: string
+}
+
+export type ChannelFileConfig = { mode?: string; socket?: string; host?: string; remoteSocket?: string; meeting?: MeetingConfig }
 
 export function readChannelFileConfig(home: string): ChannelFileConfig | null {
   const file = configFilePath(home)
