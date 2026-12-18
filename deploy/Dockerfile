@@ -10,7 +10,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY patches ./patches
-RUN npm ci --ignore-scripts --no-audit --no-fund && npx patch-package --error-on-fail
+COPY scripts ./scripts
+RUN npm ci --ignore-scripts --no-audit --no-fund && node scripts/apply-patches.mjs --strict
 COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build && npm prune --omit=dev

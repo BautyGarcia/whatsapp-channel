@@ -2,7 +2,8 @@
   "name": "whatsapp-channel-dev",
   "description": "Local marketplace for the personal WhatsApp channel plugin.",
   "owner": {
-    "name": "whatsapp-channel contributors"
+    "name": "Bautista Garcia",
+    "url": "https://bautygarcia.com"
   },
   "plugins": [
     {

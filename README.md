@@ -1,14 +1,57 @@
 # whatsapp-channel
 
-A Claude Code plugin that connects **your personal WhatsApp** to a Claude Code session. Messages from the chats you link to a project arrive in that session as [channel](https://code.claude.com/docs/en/channels) events, without polling, and Claude can reply, react, read history and save attachments.
+[![CI](https://github.com/BautyGarcia/whatsapp-channel/actions/workflows/ci.yml/badge.svg)](https://github.com/BautyGarcia/whatsapp-channel/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node.js >= 22.13](https://img.shields.io/badge/node-%3E%3D22.13-brightgreen.svg)](https://nodejs.org/)
 
-**Claude Code only.** Pushing events into an open session uses Claude Code channels, which other coding agents do not have.
+Connect **your personal WhatsApp** to the coding agent working in each of your projects. Messages from the chats you link to a project reach that project's agent without polling, and the agent can reply, react, read history and save attachments.
+
+It works with:
+
+- **[Claude Code](https://code.claude.com/docs/en/channels)** in the terminal, as a channel plugin: linked chats arrive in the open session as channel events.
+- **[Orca](https://orca.dev) Chat UI**, with **Claude** or **Codex**: a local bridge delivers linked chats (and meeting transcripts) to each project's lead Chat UI session, and a standard tools-only **MCP server** lets the agent reply, react and read history.
+
+It also includes **`whatsapp-channel meeting`**, which records a call on your Mac and transcribes it locally (Voxtral on MLX), and hands the transcript to the project's agent.
 
 It works as a linked device, like WhatsApp Web (through [Baileys](https://github.com/WhiskeySockets/Baileys)), not through the official Business API. It is meant for a small number of your own chats, not as a bot platform.
 
+> **Unofficial client.** This project is not affiliated with, endorsed by, or supported by WhatsApp/Meta, Anthropic or the Orca team. It uses Baileys, an unofficial WhatsApp Web implementation. WhatsApp's Terms of Service do not allow unofficial clients, and your number can be limited or banned, especially with automation or bulk sending. Use it with your own number and a few chats, at your own risk.
+
 > **Let an agent set it up:** open Claude Code in the cloned repo and say *"set up whatsapp-channel for me"*, or run `/whatsapp-channel:setup` once the plugin is loaded. The agent follows [AGENTS.md](AGENTS.md).
 
+## Quickstart
+
+```sh
+git clone https://github.com/BautyGarcia/whatsapp-channel.git
+cd whatsapp-channel
+npm install          # installs, applies the Baileys patch, builds dist/
+npm link             # optional, puts the whatsapp-channel command on your PATH
+
+whatsapp-channel login            # scan the QR: WhatsApp > Settings > Linked devices > Link a device
+
+cd ~/clients/client-x
+whatsapp-channel link             # pick the chats for this project
+whatsapp-channel claude           # Claude Code with the WhatsApp channel
+```
+
+Using Orca instead of the Claude Code terminal? Do the same until `link`, then follow [Orca Chat UI](#orca-chat-ui-claude--codex) or **[docs/ORCA.md](docs/ORCA.md)**.
+
+Check with `whatsapp-channel doctor` and `whatsapp-channel status`. Resume the last Claude Code conversation with `whatsapp-channel claude --continue`.
+
+If you cannot scan a QR: `whatsapp-channel login --pairing <phone with country code>`, then enter the code on the phone.
+
+## Modes at a glance
+
+| Mode | What it does | Where |
+| --- | --- | --- |
+| **Claude Code channel** | `whatsapp-channel claude` starts Claude Code with the plugin's MCP server, which pushes linked chats into the session as channel events. | [Quick start: local mode](#quick-start-local-mode) |
+| **Orca Chat UI + standard MCP** | `whatsapp-channel orca bridge` (a background LaunchAgent on macOS) sends linked chats and `meetings/` transcripts to the project's lead Chat UI session with `orca agent send`. `whatsapp-channel mcp` is a tools-only MCP server for Claude and Codex in Orca (or any MCP client). | [docs/ORCA.md](docs/ORCA.md) |
+| **VPS over SSH tunnel** | The daemon runs on your own server, so messages keep arriving while your laptop sleeps. The laptop reaches it through an SSH unix-socket tunnel. Works with both Claude Code and Orca. | [docs/VPS.md](docs/VPS.md) |
+| **Meeting transcription** | `whatsapp-channel meeting` records your microphone and the other side of a call, transcribes locally in Spanish, and writes `meetings/` in the project for the agent. | [Meeting transcripts](#meeting-transcripts-macos) |
+
 ## How it works
+
+In Claude Code channel mode:
 
 1. A background **daemon** holds the WhatsApp connection (a linked device) and stores messages of linked chats in SQLite. It runs either on your computer (local mode) or on your own server (VPS mode).
 2. Each project folder has a `.whatsapp-links.json` listing its chats. When a message arrives in a linked chat, the daemon saves it as *pending* for that project.
@@ -16,12 +59,19 @@ It works as a linked device, like WhatsApp Web (through [Baileys](https://github
 4. The MCP server turns each message into a **channel event**: the new message, who sent it, the chat's reply mode and policy, and the recent conversation. Claude Code adds it to the conversation.
 5. To answer, Claude calls the `reply` tool. The daemon sends the message through WhatsApp. A pending message is only cleared after the session confirms it delivered the event, so nothing is lost while a session is closed or disconnected, and sessions reconnect on their own.
 
+In Orca mode, the same daemon feeds the Orca bridge instead, which injects each message into the linked Chat UI session; the agent answers with the tools of the standard MCP server. See [docs/ORCA.md](docs/ORCA.md).
+
 ## Requirements
 
-- Node.js **22.13 or newer** (`node:sqlite`). Node prints an experimental warning for SQLite; it is harmless.
-- Claude Code with channels support (research preview), signed in with a plan where channels are available. Use an interactive session; channels are ignored with `claude -p`.
-- macOS or Linux. Windows is not supported (unix sockets, launchd/systemd).
-- A phone with WhatsApp to scan the QR once.
+| | Needed for | Notes |
+| --- | --- | --- |
+| Node.js **22.13 or newer** | Everything | Uses `node:sqlite`. Node prints an experimental warning for SQLite; it is harmless. |
+| macOS or Linux | Everything | Windows is not supported (unix sockets, launchd/systemd). |
+| A phone with WhatsApp | Pairing | Scan the QR once. |
+| Claude Code with channels support (research preview) | Claude Code channel mode | Signed in with a plan where channels are available. Use an interactive session; channels are ignored with `claude -p`. |
+| Orca with Chat UI | Orca mode | Claude or Codex sessions. The background bridge LaunchAgent (`orca install`) is macOS-only; elsewhere run `orca bridge` in the foreground. |
+| A Linux server with Docker or Node 22.13+, and SSH key access | VPS mode | See [docs/VPS.md](docs/VPS.md). |
+| **macOS on Apple Silicon**, Xcode Command Line Tools, `uv` | `meeting` only | Recording uses Core Audio process taps (macOS 14.4+). Transcription runs on MLX. |
 
 ## Quick start: local mode
 
@@ -38,10 +88,6 @@ cd ~/clients/client-x
 whatsapp-channel link             # pick the chats for this project
 whatsapp-channel claude           # Claude Code with the WhatsApp channel
 ```
-
-Check with `whatsapp-channel doctor` and `whatsapp-channel status`. Resume the last conversation with `whatsapp-channel claude --continue`.
-
-If you cannot scan a QR: `whatsapp-channel login --pairing 5491112345678` (your number with country code), then enter the code on the phone.
 
 ## Quick start: VPS mode (daemon on your server)
 
@@ -87,7 +133,7 @@ whatsapp-channel remote setup --host <ssh-host> --socket <absolute path>/state/d
 
 Change reply modes and policies with `whatsapp-channel reply`, remove a link with `whatsapp-channel unlink <jid>`. Links are re-read on every event, so edits apply without restarting.
 
-## Tools Claude gets
+## Tools the agent gets
 
 | Tool | What it does |
 | --- | --- |
@@ -201,7 +247,7 @@ npm test        # typecheck + unit tests (Baileys mocked)
 npm run build
 ```
 
-See [CHANGELOG.md](CHANGELOG.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
@@ -209,10 +255,20 @@ MIT, © 2026 Bautista García. See [LICENSE](LICENSE).
 
 ## Español
 
-Conecta tu WhatsApp personal con una sesión abierta de Claude Code. Los chats vinculados a un proyecto llegan solos como eventos, y Claude puede responder. Funciona **solo con Claude Code**.
+Conecta tu WhatsApp personal con el agente que trabaja en cada proyecto: **Claude Code** en la terminal (como plugin de canales) u **Orca** en Chat UI, con **Claude o Codex**. Los chats vinculados a un proyecto llegan solos, y el agente puede responder, reaccionar y leer el historial.
 
 - **Modo local:** `npm install`, `whatsapp-channel login` (escaneá el QR), `whatsapp-channel link` en la carpeta del proyecto y `whatsapp-channel claude`.
+- **Orca:** registrá `whatsapp-channel mcp` en los servidores MCP de Orca, vinculá el proyecto a su Chat UI con `whatsapp-channel orca link orca_session_id:<id>` y dejá el puente corriendo con `whatsapp-channel orca install`. Ver [docs/ORCA.md](docs/ORCA.md).
 - **Modo VPS:** el daemon corre en tu servidor con Docker y tu compu se conecta por un túnel SSH, así puede dormir sin perder mensajes. Ver [docs/VPS.md](docs/VPS.md).
 - **Que lo instale un agente:** pedile a Claude Code "configurame whatsapp-channel" y sigue [AGENTS.md](AGENTS.md).
-- **Reuniones:** `whatsapp-channel meeting` graba una llamada en la Mac (tu micrófono y el audio del otro lado), la transcribe localmente en español con Voxtral y se la pasa a la sesión de Claude del proyecto, que arma una versión corregida y un resumen. Usá auriculares y avisale a la otra persona que estás grabando.
-- **Riesgo:** no es la API oficial; WhatsApp puede limitar o bloquear el número. Los mensajes de clientes son contenido no confiable: dejá el modo `ask` y aprobá cada envío en la terminal.
+- **Reuniones:** `whatsapp-channel meeting` graba una llamada en la Mac (tu micrófono y el audio del otro lado), la transcribe localmente en español con Voxtral y se la pasa a la sesión del proyecto, que arma una versión corregida y un resumen. Usá auriculares y avisale a la otra persona que estás grabando.
+- **Riesgo:** no es la API oficial; WhatsApp puede limitar o bloquear el número. Los mensajes de clientes son contenido no confiable: dejá el modo `ask` y aprobá cada envío.
+
+## Documentation
+
+- [docs/ORCA.md](docs/ORCA.md): Orca Chat UI integration (Claude & Codex)
+- [docs/VPS.md](docs/VPS.md): daemon on your own server
+- [AGENTS.md](AGENTS.md): setup guide for agents
+- [SECURITY.md](SECURITY.md): security policy and safe-use notes
+- [CONTRIBUTING.md](CONTRIBUTING.md): development setup and pull requests
+- [CHANGELOG.md](CHANGELOG.md)

@@ -1,16 +1,18 @@
 {
   "name": "whatsapp-channel",
   "displayName": "WhatsApp Channel",
-  "version": "0.4.0",
-  "description": "Push linked personal WhatsApp chats into a Claude Code session and reply from the project.",
+  "version": "0.5.0",
+  "description": "Personal WhatsApp bridge for Claude Code: linked chats arrive as channel events, and Claude can reply, react and read history.",
   "author": {
-    "name": "whatsapp-channel contributors"
+    "name": "Bautista Garcia",
+    "url": "https://bautygarcia.com"
   },
   "license": "MIT",
   "keywords": [
     "whatsapp",
-    "channel",
-    "mcp"
+    "mcp",
+    "claude-code",
+    "channel"
   ],
   "mcpServers": {
     "whatsapp": {
@@ -25,5 +27,6 @@
       "server": "whatsapp",
       "displayName": "WhatsApp"
     }
-  ]
+  ],
+  "repository": "https://github.com/BautyGarcia/whatsapp-channel"
 }

@@ -1,9 +1,35 @@
 {
   "name": "personal-whatsapp-channel",
-  "version": "0.4.0",
-  "description": "Claude Code channel plugin that pushes linked personal WhatsApp chats into a running session.",
-  "type": "module",
+  "version": "0.5.0",
+  "description": "Personal WhatsApp bridge for Claude Code and Orca (Claude & Codex): pushes linked chats into your coding agent through a Claude Code channel or a standard MCP server, plus local meeting transcription on macOS.",
+  "keywords": [
+    "whatsapp",
+    "mcp",
+    "claude-code",
+    "claude",
+    "orca",
+    "codex",
+    "baileys",
+    "ai-agent",
+    "meeting-transcription",
+    "mlx",
+    "voxtral",
+    "channel"
+  ],
+  "homepage": "https://github.com/BautyGarcia/whatsapp-channel#readme",
+  "bugs": {
+    "url": "https://github.com/BautyGarcia/whatsapp-channel/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BautyGarcia/whatsapp-channel.git"
+  },
   "license": "MIT",
+  "author": {
+    "name": "Bautista Garcia",
+    "url": "https://bautygarcia.com"
+  },
+  "type": "module",
   "engines": {
     "node": ">=22.13"
   },
@@ -24,7 +50,10 @@
     "deploy",
     "AGENTS.md",
     "CHANGELOG.md",
-    "patches"
+    "patches",
+    "scripts",
+    "SECURITY.md",
+    "CONTRIBUTING.md"
   ],
   "scripts": {
     "build": "tsc",
@@ -34,7 +63,7 @@
     "demo": "node --import tsx src/cli.ts demo",
     "start:daemon": "node dist/daemon-main.js",
     "start:mcp": "node dist/mcp-main.js",
-    "postinstall": "patch-package"
+    "postinstall": "node scripts/apply-patches.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
