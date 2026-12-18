@@ -18,6 +18,9 @@ import { exportProjectConfigs, launchAgentPath, launchAgentPlist, launchDomain, 
 import type { ProjectConfig } from './config.js'
 import type { LogEntry } from './logs-view.js'
 import { runMeeting } from './meeting/command.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { createChannelServer } from './mcp.js'
+import { runOrcaCommand } from './orca-command.js'
 import { runDoctor } from './doctor.js'
 import { createLogger, logsDir, type LogLevel } from './log.js'
 import { filesSince, formatEntry, listLogFiles, matches, parseLine, parseSince, readEntries, type LogFilter } from './logs-view.js'
@@ -77,6 +80,12 @@ async function main(cmd: string, rest: string[]): Promise<void> {
       return
     case 'meeting':
       await runMeeting(rest, { cwd: process.cwd(), home })
+      return
+    case 'mcp':
+      await runMcp(home, rest)
+      return
+    case 'orca':
+      await runOrcaCommand(home, rest)
       return
     case 'mock-ingest':
       await mockIngest(home, rest)
@@ -333,7 +342,7 @@ Reads the diagnostic logs in ${'~/.claude-whatsapp/logs/'} (JSON lines, one file
 
   --follow, -f        keep printing new lines (starts from --since, default 5m)
   --since <dur>       30m, 2h, 1d ... (default 1h)
-  --component <list>  daemon,transport,mcp,hook,cli  (comma separated)
+  --component <list>  daemon,transport,mcp,hook,cli,orca  (comma separated)
   --event <list>      only these events, e.g. history_not_pushed,possible_sleep
   --level <lvl>       debug|info|warn|error, minimum level (try --level warn)
   --project <name>    only MCP/hook lines of that project folder
@@ -768,6 +777,10 @@ function helpText(): string {
                                 in Spanish (Voxtral, MLX) into ./meetings/, and hand it to this project's Claude session
   meeting process <audio-dir> [--title <text>]   Transcribe an existing recording again
   meeting devices               List audio inputs and apps that play audio
+  mcp [--project <dir>] [--channel]
+                                Run the MCP server over stdio (tools-only by default for Orca/Codex/Claude Chat UI)
+  orca sessions | link <id> | unlink | status | bridge | install | uninstall
+                                Bridge WhatsApp messages and meetings into Orca Chat UI sessions
   mock-ingest --chat <jid> --text <message> [--sender <jid>] [--name <name>]
   demo                          In-memory round trip, no WhatsApp account
   plugin-path                   Directory to pass to claude --plugin-dir
@@ -775,6 +788,28 @@ function helpText(): string {
 State lives in ~/.claude-whatsapp/ (override with WHATSAPP_CHANNEL_HOME).
 Diagnostic logging is on by default; WHATSAPP_CHANNEL_DEBUG=info|0 makes it quieter.
 Set WHATSAPP_CHANNEL_TRANSPORT=mock to run the daemon without Baileys.`
+}
+
+async function runMcp(home: string, rest: string[]): Promise<void> {
+  const cwd = path.resolve(flag(rest, '--project') ?? process.cwd())
+  const mode = rest.includes('--channel') ? 'channel' : 'tools'
+  const safe = path.basename(cwd).replace(/[^A-Za-z0-9._-]+/g, '_').slice(0, 48) || 'project'
+  const logger = createLogger({
+    home,
+    component: 'mcp',
+    file: `mcp-${mode}-${safe}`,
+  })
+  logger.info('mcp_start', { cwd, mode, pid: process.pid })
+  const server = createChannelServer({ cwd, home, mode, logger })
+  const transport = new StdioServerTransport()
+  await server.connect(transport)
+  logger.info('mcp_connected_stdio', { mode })
+  if (mode === 'channel') {
+    server.flushBacklog().catch((error: unknown) => {
+      logger.error('initial_flush_failed', { error })
+      console.error(`[whatsapp-channel] startup: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
 }
 
 function refuseInRemoteMode(home: string, what: string): void {

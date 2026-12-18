@@ -12,7 +12,7 @@ import path from 'node:path'
  *   warn / 0 / off / false    -> only warnings and errors (crash traces always stay)
  */
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
-export type Component = 'daemon' | 'mcp' | 'transport' | 'hook' | 'cli'
+export type Component = 'daemon' | 'mcp' | 'transport' | 'hook' | 'cli' | 'orca'
 export type LogFields = Record<string, unknown>
 
 const RANK: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 }

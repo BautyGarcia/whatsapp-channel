@@ -114,8 +114,22 @@ Change reply modes and policies with `whatsapp-channel reply`, remove a link wit
 | `whatsapp-channel remote status` / `sync` / `uninstall` | Tunnel status / resend project links / back to local mode. |
 | `whatsapp-channel meeting [--title X] [--setup] [--model mini]` | Record a call on this Mac and transcribe it locally into `./meetings/` (see below). |
 | `whatsapp-channel meeting process <audio-dir>` / `meeting devices` | Transcribe a recording again / list audio inputs and apps. |
+| `whatsapp-channel mcp [--project <dir>] [--channel]` | Run the stdio MCP server (tools-only by default for Orca/Codex/Claude Chat UI). |
+| `whatsapp-channel orca sessions \| link \| unlink \| status \| bridge \| install` | Bridge WhatsApp messages and meetings into Orca Chat UI sessions ([docs/ORCA.md](docs/ORCA.md)). |
 | `whatsapp-channel demo` | In-memory round trip, no WhatsApp account. |
 | `whatsapp-channel plugin-path` | Path for `claude --plugin-dir`. |
+
+## Orca Chat UI (Claude & Codex)
+
+If you use [Orca](https://orca.dev) to run Claude Code and Codex in Chat UI and manage them from your phone, you can bridge WhatsApp messages and `meetings/` transcripts directly into each project's lead Chat UI session without keeping terminal tabs open:
+
+```sh
+whatsapp-channel orca sessions
+whatsapp-channel orca link orca_session_id:<id>
+whatsapp-channel orca install
+```
+
+Register `whatsapp-channel mcp` once in Orca's **Settings → MCP servers** so both Claude and Codex can read history and send replies. Full setup and orchestration guide: [docs/ORCA.md](docs/ORCA.md).
 
 ## Meeting transcripts (macOS)
 
