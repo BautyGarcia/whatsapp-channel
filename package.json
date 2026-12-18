@@ -1,5 +1,5 @@
 {
-  "name": "personal-whatsapp-channel",
+  "name": "whatsapp-channel",
   "version": "0.5.0",
   "description": "Personal WhatsApp bridge for Claude Code and Orca (Claude & Codex): pushes linked chats into your coding agent through a Claude Code channel or a standard MCP server, plus local meeting transcription on macOS.",
   "keywords": [

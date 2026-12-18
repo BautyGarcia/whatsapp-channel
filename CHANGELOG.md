@@ -8,6 +8,7 @@
 - Package metadata for npm: description, repository, homepage, bugs, author and keywords.
 - GitHub Actions CI (build, tests and `npm pack --dry-run` on Linux with Node 22), issue and pull request templates, [SECURITY.md](SECURITY.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 - README rewritten around Claude Code, Orca (Claude & Codex), VPS mode and meeting transcription, with badges, a quickstart, a modes overview, a requirements table and the unofficial-client disclaimer.
+- The npm package is named `whatsapp-channel` (previously `personal-whatsapp-channel`, never published).
 
 ## 0.4.0 - 2026-12-16
 

@@ -74,7 +74,7 @@ whatsapp-channel orca uninstall
 
 To let your project's lead Chat UI agent spawn worker agents (e.g. Codex in a new git worktree) for larger features while keeping WhatsApp replies in the lead session:
 
-1. Enable orchestration in Orca (**Settings → Experimental**).
+1. Nothing to enable: in current Orca (v1.4.314 and newer) orchestration is built into the Orca runtime and CLI, and there is no toggle under **Settings → Experimental**.
 2. Install Orca's official CLI skill so agents know how to spawn and message workers:
 
    ```sh

@@ -31,7 +31,7 @@ Output of `whatsapp-channel doctor` and relevant lines from `whatsapp-channel lo
 ```
 
 **Environment**
-- whatsapp-channel version (`npm ls -g personal-whatsapp-channel` or `git rev-parse --short HEAD`):
+- whatsapp-channel version (`npm ls -g whatsapp-channel` or `git rev-parse --short HEAD`):
 - Node.js version (`node -v`):
 - OS and version:
 - Mode: local / VPS (Docker or systemd)
