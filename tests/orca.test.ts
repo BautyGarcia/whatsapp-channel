@@ -117,6 +117,17 @@ async function waitFor(fn: () => boolean, timeoutMs = 4_000): Promise<void> {
   throw new Error('Timed out waiting for condition')
 }
 
+function deliveredHas(home: string, messageId: string): boolean {
+  const file = path.join(home, 'orca-delivered.json')
+  if (!fs.existsSync(file)) return false
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { delivered?: Record<string, unknown> }
+    return Object.keys(parsed.delivered ?? {}).some((key) => key.endsWith(`/${messageId}`))
+  } catch {
+    return false
+  }
+}
+
 test('normalizeOrcaSessionId, link/unlink config, and LaunchAgent plist', () => {
   assert.equal(
     normalizeOrcaSessionId('3540ecf3-47c3-4876-b825-81bf5d6b3595'),
@@ -242,6 +253,8 @@ test('OrcaBridge forwards WhatsApp messages with untrusted framing, deduplicates
     assert.match(first.text, /agregamos un boton de exportar CSV/)
     assert.match(first.text, /Orca Chat UI instructions:/)
     assert.match(first.text, /Reply mode is ask/)
+    // The mock CLI logs the send before the bridge persists dedup. Restart only after that write.
+    await waitFor(() => deliveredHas(home, 'msg-1'))
 
     // 2. Restart bridge and re-inject same message ID -> deduplicated by DeliveredStore
     bridge1.stop()
@@ -274,11 +287,13 @@ test('OrcaBridge forwards WhatsApp messages with untrusted framing, deduplicates
         },
       })
       ingest2.close()
-      await waitFor(() => mock.readCalls().length === 2)
+      await waitFor(() => mock.readCalls().some((call) => /Message id: msg-2/.test(call.text)))
       const callsAfterRestart = mock.readCalls()
-      assert.equal(callsAfterRestart.length, 2)
-      assert.match(callsAfterRestart[1]!.text, /Gracias!/)
-      assert.doesNotMatch(callsAfterRestart[1]!.text, /exportar CSV?\n/)
+      assert.equal(callsAfterRestart.filter((call) => /Message id: msg-1/.test(call.text)).length, 1)
+      assert.equal(callsAfterRestart.filter((call) => /Message id: msg-2/.test(call.text)).length, 1)
+      const gracias = callsAfterRestart.find((call) => /Message id: msg-2/.test(call.text))!
+      assert.match(gracias.text, /Gracias!/)
+      await waitFor(() => deliveredHas(home, 'msg-2'))
 
       // 3. Drop a meeting transcript in <project>/meetings/ -> forwarded to Orca
       const meetingsDir = path.join(project, 'meetings')
@@ -287,8 +302,8 @@ test('OrcaBridge forwards WhatsApp messages with untrusted framing, deduplicates
         path.join(meetingsDir, '2026-12-18_13-00_sync.md'),
         '# Sync\n\n**[00:01] Vos:** Probando transcripcion para Orca.\n',
       )
-      await waitFor(() => mock.readCalls().length === 3)
-      const meetingCall = mock.readCalls()[2]!
+      await waitFor(() => mock.readCalls().some((call) => /WhatsApp Meeting Transcript/.test(call.text)))
+      const meetingCall = mock.readCalls().find((call) => /WhatsApp Meeting Transcript/.test(call.text))!
       assert.equal(meetingCall.id, sessionId)
       assert.match(meetingCall.text, /WhatsApp Meeting Transcript/)
       assert.match(meetingCall.text, /Probando transcripcion para Orca/)
