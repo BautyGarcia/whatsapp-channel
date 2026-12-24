@@ -9,7 +9,7 @@ import { z } from 'zod'
 import { DaemonClient } from '../src/client.ts'
 import { saveConfig } from '../src/config.ts'
 import { Daemon } from '../src/daemon.ts'
-import { CHANNEL_CAPABILITIES, channelInstructions, createChannelServer } from '../src/mcp.ts'
+import { CHANNEL_CAPABILITIES, channelInstructions, createChannelServer, TOOLS } from '../src/mcp.ts'
 import { MockTransport } from '../src/mock-transport.ts'
 
 const ChannelNote = z.object({
@@ -18,6 +18,35 @@ const ChannelNote = z.object({
     content: z.string(),
     meta: z.record(z.string()).optional(),
   }),
+})
+
+const TOOL_ANNOTATIONS = {
+  reply: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  react: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  fetch_messages: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  list_linked_chats: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  download_attachment: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+} as const
+
+const ANNOTATION_KEYS = ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const
+
+function assertExplicitBooleanAnnotations(
+  tools: { name: string; annotations?: Record<string, unknown> }[],
+): void {
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), Object.keys(TOOL_ANNOTATIONS).sort())
+  for (const tool of tools) {
+    const expected = TOOL_ANNOTATIONS[tool.name as keyof typeof TOOL_ANNOTATIONS]
+    assert.ok(expected, `unexpected tool ${tool.name}`)
+    assert.ok(tool.annotations, `${tool.name} is missing annotations`)
+    for (const key of ANNOTATION_KEYS) {
+      assert.equal(typeof tool.annotations[key], 'boolean', `${tool.name}.${key} must be an explicit boolean`)
+      assert.equal(tool.annotations[key], expected[key], `${tool.name}.${key}`)
+    }
+  }
+}
+
+test('every MCP tool declares all four annotation hints as explicit booleans', () => {
+  assertExplicitBooleanAnnotations(TOOLS)
 })
 
 test('channel capability is declared and permission relay is not', () => {
@@ -69,6 +98,7 @@ test('the MCP server pushes a channel notification and rejects an unlinked reply
       'react',
       'reply',
     ])
+    assertExplicitBooleanAnnotations(tools.tools)
     const probe = await DaemonClient.connect(home)
     await probe.request('ingest', {
       message: { id: 'n1', chatJid: chat, senderJid: chat, senderName: 'Ana', text: 'necesito el logo más grande' },
