@@ -100,7 +100,7 @@ const replyTool = {
     },
     required: ['chat_id', 'text'],
   },
-  annotations: { destructiveHint: true, openWorldHint: true },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
 }
 
 const reactTool = {
@@ -115,7 +115,7 @@ const reactTool = {
     },
     required: ['chat_id', 'message_id', 'emoji'],
   },
-  annotations: { destructiveHint: true, openWorldHint: true },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 }
 
 const fetchTool = {
@@ -130,12 +130,14 @@ const fetchTool = {
     },
     required: ['chat_id'],
   },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }
 
 const listTool = {
   name: 'list_linked_chats',
   description: 'List the WhatsApp chats linked to this project and the reply mode.',
   inputSchema: { type: 'object', properties: {} },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 }
 
 const downloadTool = {
@@ -149,6 +151,8 @@ const downloadTool = {
     },
     required: ['chat_id', 'message_id'],
   },
+  // Writes a local media file (and may fetch bytes from WhatsApp); repeating the same download leaves the same path.
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 }
 
 export const TOOLS = [replyTool, reactTool, fetchTool, listTool, downloadTool]

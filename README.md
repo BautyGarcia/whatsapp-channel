@@ -3,6 +3,7 @@
 [![CI](https://github.com/BautyGarcia/whatsapp-channel/actions/workflows/ci.yml/badge.svg)](https://github.com/BautyGarcia/whatsapp-channel/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js >= 22.13](https://img.shields.io/badge/node-%3E%3D22.13-brightgreen.svg)](https://nodejs.org/)
+[![M8ven Score](https://m8ven.ai/badge/mcp/bautygarcia-whatsapp-channel-qmu7jx?v=d6a0857101012f4f98352d130ee68c1f)](https://m8ven.ai/mcp/bautygarcia-whatsapp-channel-qmu7jx?s=readme)
 
 Connect **your personal WhatsApp** to the coding agent working in each of your projects. Messages from the chats you link to a project reach that project's agent without polling, and the agent can reply, react, read history and save attachments.
 

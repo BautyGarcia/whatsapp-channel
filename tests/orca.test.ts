@@ -348,6 +348,12 @@ test('MCP server in tools mode works for standard MCP clients without subscribin
       'react',
       'reply',
     ])
+    for (const tool of tools.tools) {
+      assert.ok(tool.annotations, `${tool.name} is missing annotations`)
+      for (const key of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const) {
+        assert.equal(typeof tool.annotations[key], 'boolean', `${tool.name}.${key} must be an explicit boolean`)
+      }
+    }
 
     const linkedRes = await client.callTool({ name: 'list_linked_chats', arguments: {} })
     const linkedText = (linkedRes.content as Array<{ text: string }>)[0]!.text
